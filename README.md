@@ -17,7 +17,7 @@
 | | 直接用（推荐先试） | 放在服务里跑 |
 | --- | --- | --- |
 | 要装什么 | 一个程序，几 MB | Docker，和音箱在同一个局域网、一直开着 |
-| 声音 | 小爱原声 | 「晓晓」音色（不行时换小爱原声） |
+| 声音 | 小爱原声 | Fish 的四种声音（默认「温柔」）或「晓晓」，不行时换小爱原声 |
 | 多出来的 | — | 网页面板、定时、电脑开着时从电脑出声、给脚本用的 `/v1/say`、接 Husic 放歌 |
 
 先直接用，觉得原声不够好听、想要面板，再换成服务。两种用法的 AI 工具一模一样。
@@ -176,6 +176,9 @@ curl -H "Authorization: Bearer <bot 钥匙>" -H "Content-Type: application/json"
 | `XS_HUSIC` / `XS_HUSIC_KEY` | 不接 | Husic 地址和服务钥匙文件 |
 | `XS_REMINDERS` | 不接 | 面板要列出的提醒来源（GET 返回 `[{"at":"…","text":"…"}]`） |
 | `XS_AUTH` | `password` | 改成 `header`：前面的反向代理负责登录，并设置 `X-Owner-User` |
+| `XS_FISH_KEY` | 不接 | Fish Audio 的 API key（或放 key 的文件路径）；填了面板「嗓子」就多出四种 Fish 声音 |
+| `XS_FISH_VOICES` | 四种都列 | 只列哪几个 Fish 声音（逗号隔开：`温柔,嘉岚,茉莉,学姐`） |
+| `XS_FISH_MODEL` | `s3-pro-free` | Fish 的 model 头；免费档 `s3-pro-free`，付费档 `s3-pro` |
 
 数据全部在 `speaker-data` 卷里：`speaker.db`（说过的话、定时，保留 30 天）、`keys.json`（各种钥匙）、`xiaomi.json`（小米登录）。备份就备份这个卷。
 

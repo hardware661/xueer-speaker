@@ -42,28 +42,32 @@ type serveFlags struct {
 	edgeTTS, public, internal, probe, auth *string
 	speaker, husic, husicKey, reminders    *string
 	persona, owner                         *string
+	fishKey, fishVoices, fishModel         *string
 }
 
 func newServeFlags() serveFlags {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	return serveFlags{
-		set:       fs,
-		data:      fs.String("data", "/data", "数据目录：数据库、钥匙、小米登录都放这里"),
-		cache:     fs.String("cache", "/data/cache", "语音缓存目录"),
-		keys:      fs.String("keys", "", "钥匙文件（空 = <data>/keys.json，第一次启动自动生成）"),
-		xiaomi:    fs.String("xiaomi", "", "小米登录文件（空 = <data>/xiaomi.json，在面板里登录后生成）"),
-		base:      fs.String("base", "", "音箱拉语音用的地址，音箱必须访问得到（如 http://192.168.1.10:8100）；空 = 第一次打开面板时的地址"),
-		edgeTTS:   fs.String("edge-tts", "edge-tts", "edge-tts 命令"),
-		public:    fs.String("public", ":8100", "面板、MCP、音箱取语音的端口"),
-		internal:  fs.String("internal", "127.0.0.1:8101", "给脚本 / 机器人 / 命令行的端口（/v1、/admin）"),
-		probe:     fs.String("probe", ":8102", "健康检查和指标端口（healthz / readyz / metrics）"),
-		auth:      fs.String("auth", "password", "面板登录：password = 面板自己的密码；header = 前面的反向代理已登录并设 X-Owner-User"),
-		speaker:   fs.String("speaker", "", "用哪台音箱（名字、did 或 MAC）；空 = 在面板里选，账号下只有一台时自动用它"),
-		husic:     fs.String("husic", "", "Husic 地址（如 http://husic:18788）；空 = 不接放歌"),
-		husicKey:  fs.String("husic-key", "", "Husic 服务钥匙文件（Husic 的 -service-key-file）"),
-		reminders: fs.String("reminders", "", "提醒来源地址：GET 返回今天的提醒 [{at,text}]，面板列出来；空 = 不列"),
-		persona:   fs.String("persona", "雪儿", "AI 说话时用的名字"),
-		owner:     fs.String("owner", "主人", "AI 怎么称呼你"),
+		set:        fs,
+		data:       fs.String("data", "/data", "数据目录：数据库、钥匙、小米登录都放这里"),
+		cache:      fs.String("cache", "/data/cache", "语音缓存目录"),
+		keys:       fs.String("keys", "", "钥匙文件（空 = <data>/keys.json，第一次启动自动生成）"),
+		xiaomi:     fs.String("xiaomi", "", "小米登录文件（空 = <data>/xiaomi.json，在面板里登录后生成）"),
+		base:       fs.String("base", "", "音箱拉语音用的地址，音箱必须访问得到（如 http://192.168.1.10:8100）；空 = 第一次打开面板时的地址"),
+		edgeTTS:    fs.String("edge-tts", "edge-tts", "edge-tts 命令"),
+		fishKey:    fs.String("fish-key", "", "Fish Audio API key（或 key 文件路径）；空 = 不用 Fish 声音"),
+		fishVoices: fs.String("fish-voices", "", "面板列出的 Fish 声音（逗号隔开：温柔,嘉岚,茉莉,学姐）；空 = 四个都列，默认温柔"),
+		fishModel:  fs.String("fish-model", voice.FishModelFree, "Fish 模型头（免费档 s3-pro-free）"),
+		public:     fs.String("public", ":8100", "面板、MCP、音箱取语音的端口"),
+		internal:   fs.String("internal", "127.0.0.1:8101", "给脚本 / 机器人 / 命令行的端口（/v1、/admin）"),
+		probe:      fs.String("probe", ":8102", "健康检查和指标端口（healthz / readyz / metrics）"),
+		auth:       fs.String("auth", "password", "面板登录：password = 面板自己的密码；header = 前面的反向代理已登录并设 X-Owner-User"),
+		speaker:    fs.String("speaker", "", "用哪台音箱（名字、did 或 MAC）；空 = 在面板里选，账号下只有一台时自动用它"),
+		husic:      fs.String("husic", "", "Husic 地址（如 http://husic:18788）；空 = 不接放歌"),
+		husicKey:   fs.String("husic-key", "", "Husic 服务钥匙文件（Husic 的 -service-key-file）"),
+		reminders:  fs.String("reminders", "", "提醒来源地址：GET 返回今天的提醒 [{at,text}]，面板列出来；空 = 不列"),
+		persona:    fs.String("persona", "雪儿", "AI 说话时用的名字"),
+		owner:      fs.String("owner", "主人", "AI 怎么称呼你"),
 	}
 }
 
@@ -133,7 +137,15 @@ func serve(args []string) error {
 	cond := conductor.New(dev, conductor.Options{Fetches: host.Fetches})
 	dev.cond = cond
 	go cond.Run(ctx)
-	vo := voice.New(*f.cache, voice.EdgeCLI{Bin: *f.edgeTTS})
+	fishKey, err := readSecret(*f.fishKey)
+	if err != nil {
+		return fmt.Errorf("-fish-key: %w", err)
+	}
+	options := voice.Options(*f.fishVoices)
+	vo := voice.NewCatalog(*f.cache,
+		voice.Fish{Key: fishKey, Model: *f.fishModel},
+		voice.EdgeCLI{Bin: *f.edgeTTS}, options)
+	vo.SetVoice(st.Setting("voice", "auto"))
 	// Every line plays on the PC while xueer-speaker-pc is connected,
 	// otherwise on the speaker.
 	pc := pcmouth.New(k.PC)
@@ -146,7 +158,7 @@ func serve(args []string) error {
 	srv := server.New(server.Config{
 		Auth: server.Auth(*f.auth), Log: log, Persona: server.Persona{Name: *f.persona, Owner: *f.owner},
 		MCPTokens: k.MCP, BotKey: k.Bot, CLIKey: k.CLI, Audio: host, PC: pc.Handler(), PCKey: k.PC,
-		Xiaomi: dev, Controls: ctl, SelfTest: selfTest(dev, vo, host),
+		Xiaomi: dev, Controls: ctl, SelfTest: selfTest(dev, vo, host, st), Voices: options,
 	}, ann, dev, st)
 	if *f.reminders != "" {
 		srv.SetReminders(fetchReminders(*f.reminders, k.Bot))
@@ -172,7 +184,7 @@ func serve(args []string) error {
 			PC:    jb.Control,
 			Owner: *f.owner,
 			Say: func(text string) {
-				ann.Say(ctx, announcer.Request{Text: text, Source: "listener", Native: srv.Voice() == "native"})
+				ann.Say(ctx, announcer.Request{Text: text, Source: "listener", Voice: srv.Voice(), Native: srv.Voice() == "native"})
 			},
 		}
 		// Music is going: our own session, or the PC's Husic playing (asked
@@ -308,7 +320,7 @@ func runSchedules(ctx context.Context, log *slog.Logger, st *store.Store, ann *a
 			case schedule.ActionStop:
 				err = dev.Stop(ctx)
 			case schedule.ActionSay:
-				_, err = ann.Say(ctx, announcer.Request{Text: e.Arg, Source: "schedule", Native: srv.Voice() == "native"})
+				_, err = ann.Say(ctx, announcer.Request{Text: e.Arg, Source: "schedule", Voice: srv.Voice(), Native: srv.Voice() == "native"})
 			case schedule.ActionPlay:
 				err = srv.Play(ctx, e.Arg)
 				if errors.Is(err, jukebox.ErrHusicClosed) {
@@ -690,4 +702,22 @@ func fetchReminders(u, key string) func(context.Context) ([]server.Reminder, err
 		var out []server.Reminder
 		return out, json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 64<<10)).Decode(&out)
 	}
+}
+
+// readSecret accepts either the secret itself or a path to a file holding it.
+// Docker secrets and the oracle deployment hand over a file (XS_FISH_KEY=/run/speaker/fish.key);
+// a one-off run can pass the key directly.
+func readSecret(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	if st, err := os.Stat(v); err == nil && !st.IsDir() {
+		b, err := os.ReadFile(v)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	return v, nil
 }

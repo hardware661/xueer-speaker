@@ -16,5 +16,6 @@ those terms.
 | edge-tts | LGPL-3.0; installed unmodified with pip in the Docker image, not included in the source |
 | Python (Docker base image) | PSF License |
 
-Xiaomi, XiaoAI and Microsoft Edge text-to-speech are third-party services used
-at runtime. This project is not affiliated with or endorsed by them.
+Xiaomi, XiaoAI, Microsoft Edge text-to-speech and Fish Audio text-to-speech are
+third-party services used at runtime. This project is not affiliated with or
+endorsed by them.

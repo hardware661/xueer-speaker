@@ -47,7 +47,7 @@ const plain = [
   [/too many lines|rate.?limit/i, "一分钟里话太多了，这句没念"],
   [/too long|80/i, "太长了，最多 80 个字"],
   [/empty/i, "没有能念的字"],
-  [/edge-tts|render/i, "晓晓的声音没生成出来，用了小爱原声"],
+  [/edge-tts|fish:|render/i, "想用的声音没生成出来，退回了小爱原声"],
   [/unauthori[sz]ed|401/, "小米登录失效了"],
   [/70022|risk/i, "小米暂时限流"],
   [/context canceled|deadline/i, "等太久没结果"],
@@ -110,6 +110,7 @@ async function status() {
   light("l-mi", s.login === "ok" ? "ok" : s.login === "renewing" ? "warn" : "bad");
   light("l-pc", s.pc ? "ok" : "");
   pcOn = !!s.pc;
+  drawVoices(s);
   $("route").textContent = s.dictating ? "主人在说话 · 说完再念" : s.voice === "native" ? "小爱原声 · 音箱念" : s.pc ? "电脑开着 · 从电脑出声" : "电脑没开 · 音箱念";
   light("l-husic", s.husic ? "ok" : ""); $("l-husic").hidden = !s.husic_wired;
   dndOn = !!s.dnd;
@@ -138,6 +139,23 @@ async function status() {
   drawMusic();
   $("volume-of").textContent = s.pc ? "电脑音量" : "音箱音量";
   $("volume").closest(".volume").title = s.pc ? "电脑开着：调的是整台电脑的音量（蓝牙连着音箱，音箱跟着变）" : "音箱自己的音量";
+}
+
+// 嗓子：服务端给的声音列表（Fish 的四种、晓晓、小爱原声），点一下换。
+// 列表没变就不重建，免得点的时候按钮被换掉。
+let voiceList = "";
+function drawVoices(s) {
+  const list = s.voices && s.voices.length ? s.voices : [{ id: "auto", name: "晓晓" }, { id: "native", name: "小爱原声" }];
+  const key = JSON.stringify(list);
+  if (key !== voiceList) {
+    voiceList = key;
+    const box = $("voice"); box.textContent = "";
+    for (const o of list) {
+      const b = el("button", null, o.name); b.type = "button"; b.setAttribute("role", "radio"); b.dataset.v = o.id;
+      if (o.engine === "fish") b.title = "Fish Audio 的声音（联网生成）";
+      box.append(b);
+    }
+  }
   for (const b of $("voice").children) b.setAttribute("aria-checked", String(b.dataset.v === s.voice));
 }
 
@@ -163,7 +181,7 @@ async function history() {
     const li = el("li", "msg");
     if (it.say) {
       const s = it.say;
-      const how = s.err ? "没念成" : s.voice === "quiet" ? "勿扰中 · 没念" : s.voice === "pc" ? "电脑" : s.voice === "edge" ? "音箱 · 晓晓" : s.voice === "native" ? "音箱 · 原声" : lastStatus && lastStatus.dictating ? "等主人说完" : "排队中";
+      const how = s.err ? "没念成" : s.voice === "quiet" ? "勿扰中 · 没念" : s.voice === "pc" ? "电脑" : s.voice === "native" ? "音箱 · 原声" : voiceName(s.voice) || (lastStatus && lastStatus.dictating ? "等主人说完" : "排队中");
       const meta = el("div", "meta");
       meta.append(el("span", null, src(s.source)), el("span", null, hm(s.at)), el("span", s.err ? "err" : null, how));
       if (s.err) meta.title = zhTitle(s.err);
@@ -210,6 +228,16 @@ $("voice").addEventListener("click", (e) => {
   for (const b of $("voice").children) b.setAttribute("aria-checked", String(b === e.target));
   api("/api/settings", { voice: v }).then(status).catch((x) => banner(x.message, true));
 });
+// voiceName turns a line's voice choice ("fish-…", "edge") into the name
+// shown in the history: 温柔 / 嘉岚 / 茉莉 / 学姐 / 晓晓 / 原声.
+function voiceName(v) {
+  if (!v || v === "native" || v === "pc" || v === "quiet" || v === "edge") return "";
+  const list = (lastStatus && lastStatus.voices) || [];
+  const o = list.find((x) => x.id === v);
+  if (o) return "音箱 · " + o.name; // the speaker's player (PC lines say 电脑)
+  if (v.startsWith("fish-")) return "音箱 · Fish";
+  return "";
+}
 
 // ---- 走带键与音量 ----
 let volTimer, volTouched = 0;

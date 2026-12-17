@@ -25,7 +25,7 @@ var errNoControls = errors.New("这台服务没有接音箱控制")
 type mcpBackend struct{ s *Server }
 
 func (b mcpBackend) Say(ctx context.Context, source, text string) (string, error) {
-	res, err := b.s.say.Say(ctx, announcer.Request{Text: text, Source: source, Native: b.s.Voice() == "native"})
+	res, err := b.s.say.Say(ctx, announcer.Request{Text: text, Source: source, Voice: b.s.voiceChoice(b.s.Voice()), Native: b.s.Voice() == "native"})
 	return res.ID, err
 }
 func (b mcpBackend) Status(ctx context.Context) any { return b.s.status(ctx) }

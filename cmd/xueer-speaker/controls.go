@@ -119,8 +119,9 @@ func (c *controls) watch(ctx context.Context) {
 }
 
 // selfTest is the panel's 测试一下: each step on its own, so the owner sees
-// where it stops. The speaker says two short lines (native, then Xiaoxiao).
-func selfTest(dev *device, vo *voice.Voice, host *audio.Host) func(context.Context) []server.TestStep {
+// where it stops. The speaker says two short lines (native, then the voice
+// the panel has selected).
+func selfTest(dev *device, vo *voice.Voice, host *audio.Host, settings *store.Store) func(context.Context) []server.TestStep {
 	return func(ctx context.Context) []server.TestStep {
 		var steps []server.TestStep
 		add := func(name string, err error, okDetail string) bool {
@@ -141,8 +142,29 @@ func selfTest(dev *device, vo *voice.Voice, host *audio.Host) func(context.Conte
 		if !add("小爱原声", dev.SpeakNative(ctx, "测试一下，这是小爱原声。"), "") {
 			return steps
 		}
-		clip, err := vo.Render(ctx, "这是晓晓的声音。")
-		if !add("生成晓晓的声音", err, "") {
+		// The second line uses whichever voice the panel has selected; if a
+		// Fish voice cannot be made (network, key), Xiaoxiao is tried, as a
+		// real line would.
+		label, text, err := "生成晓晓的声音", "这是晓晓的声音。", error(nil)
+		var clip voice.Clip
+		if len(vo.Options()) != 0 {
+			vo.SetVoice(settings.Setting("voice", "auto"))
+			cur := vo.CurrentVoice()
+			if cur.Engine == voice.EngineFish {
+				label, text = "生成"+cur.Name+"的声音", "这是"+cur.Name+"的声音。"
+				clip, err = vo.RenderNamed(ctx, text, cur.ID)
+				if err != nil {
+					label = "生成" + cur.Name + "的声音（Fish 不行，退回晓晓）"
+					vo.SetVoice("edge")
+					clip, err = vo.Render(ctx, text)
+				}
+			} else {
+				clip, err = vo.Render(ctx, text)
+			}
+		} else {
+			clip, err = vo.Render(ctx, text)
+		}
+		if !add(label, err, "") {
 			return steps
 		}
 		link := host.Speech(clip.Path)

@@ -214,3 +214,40 @@ func TestQuietKeepsLinesWithoutSpeaking(t *testing.T) {
 		t.Fatalf("loud line: %v %d", err, len(sp.got))
 	}
 }
+
+// namedFake is a renderer that knows voice ids: "fish-x" fails, "edge" works.
+type namedFake struct {
+	tried []string
+	fail  map[string]error
+}
+
+func (f *namedFake) Render(_ context.Context, text string) (voice.Clip, error) {
+	return f.RenderNamed(context.Background(), text, "edge")
+}
+func (f *namedFake) RenderNamed(_ context.Context, text, id string) (voice.Clip, error) {
+	f.tried = append(f.tried, id)
+	if err := f.fail[id]; err != nil {
+		return voice.Clip{}, err
+	}
+	return voice.Clip{Path: "/tmp/" + id + ".mp3", Duration: time.Second, Text: text}, nil
+}
+
+func TestFishFailureFallsBackToXiaoxiaoThenNative(t *testing.T) {
+	f := &namedFake{fail: map[string]error{"fish-x": errors.New("fish: HTTP 503")}}
+	a, sp, _ := newA(f)
+	if _, err := a.Say(context.Background(), Request{Text: "主人。", Source: "claude", Voice: "fish-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.tried) != 2 || f.tried[0] != "fish-x" || f.tried[1] != "edge" || sp.got[0].URL == "" || sp.got[0].Choice != "edge" {
+		t.Fatalf("tried=%v speech=%+v", f.tried, sp.got)
+	}
+	// Both down: no clip, the speaker's own voice still calls the owner.
+	g := &namedFake{fail: map[string]error{"fish-x": errors.New("x"), "edge": errors.New("edge down")}}
+	a2, sp2, _ := newA(g)
+	if _, err := a2.Say(context.Background(), Request{Text: "主人。", Source: "claude", Voice: "fish-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if sp2.got[0].URL != "" {
+		t.Fatalf("want native-only speech, got %+v", sp2.got[0])
+	}
+}

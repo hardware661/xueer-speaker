@@ -543,3 +543,46 @@ func TestPanelDND(t *testing.T) {
 		t.Fatalf("no login = %d", c)
 	}
 }
+
+func TestPanelVoiceListIsServedToThePage(t *testing.T) {
+	s, _, _ := newServer(t)
+	s.cfg.Voices = voice.Options("")
+	rec := do(s.Public(), "GET", "/api/status", "", map[string]string{"X-Owner-User": "hardware"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"name":"嘉岚"`) || !strings.Contains(rec.Body.String(), `"name":"小爱原声"`) {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body)
+	}
+	page := do(s.Public(), "GET", "/", "", map[string]string{"X-Owner-User": "hardware"})
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `id="voice"`) {
+		t.Fatalf("page = %d", page.Code)
+	}
+}
+
+func TestVoiceCatalogueSettingsAndStatus(t *testing.T) {
+	s, say, _ := newServer(t)
+	list := voice.Options("")
+	s.cfg.Voices = list
+	ok := map[string]string{"X-Owner-User": "hardware", "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}
+	// default: stored "auto" reads as the first Fish voice, 温柔
+	rec := do(s.Public(), "GET", "/api/status", "", map[string]string{"X-Owner-User": "hardware"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"voice":"fish-`+voice.FishGentle+`"`) || !strings.Contains(rec.Body.String(), `"name":"温柔"`) {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body)
+	}
+	if c := do(s.Public(), "POST", "/api/settings", `{"voice":"fish-`+voice.FishMoli+`"}`, ok).Code; c != 204 {
+		t.Fatalf("set moli = %d", c)
+	}
+	if c := do(s.Public(), "POST", "/api/settings", `{"voice":"robot"}`, ok).Code; c != 400 {
+		t.Fatalf("bad voice = %d", c)
+	}
+	if c := do(s.Public(), "POST", "/api/say", `{"text":"主人，好了。"}`, ok).Code; c != 202 || say.got[0].Voice != "fish-"+voice.FishMoli {
+		t.Fatalf("say = %d %+v", c, say.got)
+	}
+	if c := do(s.Public(), "POST", "/api/say", `{"text":"试听一句。","voice":"edge"}`, ok).Code; c != 202 || say.got[1].Voice != "edge" {
+		t.Fatalf("preview say = %d %+v", c, say.got)
+	}
+	if c := do(s.Public(), "POST", "/api/settings", `{"voice":"native"}`, ok).Code; c != 204 {
+		t.Fatalf("native = %d", c)
+	}
+	if c := do(s.Internal(), "POST", "/v1/say", `{"text":"主人。","source":"bot:alert"}`, map[string]string{"Authorization": "Bearer bot-key"}).Code; c != 202 || say.got[2].Native != true {
+		t.Fatalf("native say = %d %+v", c, say.got)
+	}
+}

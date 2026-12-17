@@ -88,13 +88,14 @@ type Status struct {
 	PC      bool   `json:"pc"`                // the owner's PC is on and takes every line
 	// Dictating: the owner is speaking into xueer-ear on the PC; lines wait
 	// until the round ends.
-	Dictating bool   `json:"dictating,omitempty"`
-	Husic     bool   `json:"husic"`           // a Husic is open (the PC's exe or a browser tab)
-	HusicOn   bool   `json:"husic_wired"`     // Husic is configured at all
-	Voice     string `json:"voice"`           // auto / native
-	Error     string `json:"error,omitempty"` // why the speaker could not be read
-	DND       bool   `json:"dnd"`             // do-not-disturb: lines are kept, not spoken
-	DNDTill   string `json:"dnd_until,omitempty"`
+	Dictating bool           `json:"dictating,omitempty"`
+	Husic     bool           `json:"husic"`            // a Husic is open (the PC's exe or a browser tab)
+	HusicOn   bool           `json:"husic_wired"`      // Husic is configured at all
+	Voice     string         `json:"voice"`            // the voice choice id (voice.Option.ID), e.g. fish 温柔 / edge / native
+	Voices    []voice.Option `json:"voices,omitempty"` // the choices the panel offers
+	Error     string         `json:"error,omitempty"`  // why the speaker could not be read
+	DND       bool           `json:"dnd"`              // do-not-disturb: lines are kept, not spoken
+	DNDTill   string         `json:"dnd_until,omitempty"`
 }
 
 // Config is the server's secrets and parts.
@@ -105,6 +106,7 @@ type Config struct {
 	Xiaomi    Xiaomi                           // the account the panel logs in; nil = no 小米 page
 	Controls  Controls                         // volume, do-not-disturb, "do" for the speaker tool; nil = status only
 	SelfTest  func(context.Context) []TestStep // the panel's 测试一下; nil = none
+	Voices    []voice.Option                   // the panel's voice choices; nil = auto / native only (tests)
 	MCPTokens map[string]string                // bearer → source name (claude / codex / spare)
 	BotKey    string
 	CLIKey    string
@@ -161,9 +163,56 @@ func (s *Server) getPlayer() Player {
 	return s.player
 }
 
-// Voice is the panel's voice switch: "auto" (Xiaoxiao, native as fallback)
-// or "native".
+// Voice is the panel's voice switch. Values: a voice id from the voice
+// catalogue (fish ones speak through Fish, else Edge Xiaoxiao), or "native"
+// for Xiao Ai's own voice. "auto" (the pre-Fish setting) keeps working and
+// means the default voice, the first option (温柔).
 func (s *Server) Voice() string { return s.store.Setting("voice", "auto") }
+
+// Voices returns the voice choices the panel offers, in order: the Fish
+// voices (XS_FISH_VOICES) then the always-available Edge Xiaoxiao and Xiao
+// Ai native. Empty when the server was built without a catalogue (tests).
+func (s *Server) Voices() []voice.Option { return s.cfg.Voices }
+
+// validVoice accepts the stored setting "native", the catalogue's ids, and
+// "auto" (kept for old clients; it means the Edge voice).
+func (s *Server) validVoice(v string) bool {
+	if v == "native" {
+		return true
+	}
+	if len(s.cfg.Voices) == 0 {
+		return v == "auto"
+	}
+	if v == "auto" {
+		return true
+	}
+	for _, o := range s.cfg.Voices {
+		if o.ID == v {
+			return true
+		}
+	}
+	return false
+}
+
+// voiceChoice maps a stored setting to a choice id the console accepts;
+// unknown ids -> the first choice, empty catalogue -> the setting itself
+// ("auto" or "native").
+func (s *Server) voiceChoice(v string) string {
+	return s.currentVoice(v).ID
+}
+
+// currentVoice is the stored setting read as a catalogue option: unknown
+// values (including the old "auto") are the first option (温柔). With no
+// catalogue the old auto/native pair stays.
+func (s *Server) currentVoice(v string) voice.Option {
+	if len(s.cfg.Voices) == 0 {
+		if v == voice.VoiceNative {
+			return voice.Option{ID: voice.VoiceNative, Name: "小爱原声", Engine: "native"}
+		}
+		return voice.Option{ID: voice.VoiceAuto, Name: "晓晓", Engine: voice.EngineEdge}
+	}
+	return voice.ForEngine(s.cfg.Voices, v)
+}
 
 // Listening is the panel's switch for voice commands.
 func (s *Server) Listening() bool { return s.store.Setting("listener", "on") == "on" }
@@ -175,7 +224,7 @@ func (s *Server) Recorder() announcer.Recorder { return recorder{s} }
 type recorder struct{ s *Server }
 
 func (r recorder) Queued(e announcer.Entry) {
-	r.s.store.AddSay(store.Say{ID: e.ID, At: e.At, Source: e.Source, Text: e.Text})
+	r.s.store.AddSay(store.Say{ID: e.ID, At: e.At, Source: e.Source, Text: e.Text, Choice: e.Choice})
 }
 
 func (r recorder) Spoken(e announcer.Entry) {
@@ -324,7 +373,8 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) status(ctx context.Context) Status {
 	st := s.dev.Snapshot(ctx)
-	st.Voice = s.Voice()
+	st.Voice = s.voiceChoice(s.Voice())
+	st.Voices = s.Voices()
 	st.HusicOn = s.getPlayer() != nil
 	if c := s.cfg.Controls; c != nil {
 		d := c.DNDState()
@@ -378,6 +428,9 @@ type sayBody struct {
 	Source string `json:"source"`
 	Volume int    `json:"volume"`
 	Native bool   `json:"native"`
+	// Voice tries a voice for this line only (a voice.Option.ID); empty =
+	// the panel's current voice. Used by the panel's 试听.
+	Voice string `json:"voice"`
 }
 
 func (s *Server) apiSay(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +438,7 @@ func (s *Server) apiSay(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &b) {
 		return
 	}
-	s.doSay(w, r.Context(), announcer.Request{Text: b.Text, Source: "panel", Volume: b.Volume, Native: b.Native})
+	s.doSay(w, r.Context(), announcer.Request{Text: b.Text, Source: "panel", Volume: b.Volume, Native: b.Native, Voice: b.Voice})
 }
 
 func (s *Server) apiVolume(w http.ResponseWriter, r *http.Request) {
@@ -435,8 +488,8 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
 		values["base"] = strings.TrimRight(u.String(), "/")
 	}
 	if b.Voice != nil {
-		if *b.Voice != "auto" && *b.Voice != "native" {
-			writeErr(w, http.StatusBadRequest, "bad_voice", "嗓子只有 auto / native")
+		if !s.validVoice(*b.Voice) {
+			writeErr(w, http.StatusBadRequest, "bad_voice", "没有这个嗓子")
 			return
 		}
 		values["voice"] = *b.Voice
@@ -716,6 +769,9 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) doSay(w http.ResponseWriter, ctx context.Context, req announcer.Request) {
 	if s.Voice() == "native" {
 		req.Native = true
+	}
+	if req.Voice == "" {
+		req.Voice = s.voiceChoice(s.Voice())
 	}
 	res, err := s.say.Say(ctx, req)
 	if err != nil {

@@ -52,8 +52,8 @@ type Queue interface {
 type Voice string
 
 const (
-	VoiceEdge   Voice = "edge"
-	VoiceNative Voice = "native"
+	VoiceEdge   Voice = "edge"   // a pushed clip (whatever voice made it), unless Choice says which
+	VoiceNative Voice = "native" // Xiao Ai's own voice
 )
 
 // Speech is one line to say.
@@ -62,6 +62,9 @@ type Speech struct {
 	Text     string        // for the native fallback
 	Duration time.Duration // clip length
 	Volume   int           // 0 = leave as is
+	// Choice names the voice that made the clip (voice.Option.ID: fish 温柔
+	// …, edge, native) so the panel's history can say which one spoke.
+	Choice string
 	// Relink, if set, makes a fresh /a/ link for the same clip: a line that
 	// waited for the owner to finish dictating outlives its link.
 	Relink func() string
@@ -427,6 +430,10 @@ func (c *Conductor) speak(ctx context.Context, sp Speech) Outcome {
 }
 
 func (c *Conductor) speakClip(ctx context.Context, sp Speech) Outcome {
+	clipVoice := VoiceEdge
+	if sp.Choice != "" {
+		clipVoice = Voice(sp.Choice)
+	}
 	if sp.URL != "" && !c.opt.NativeOnly {
 		// No pause/stop before the push: on the OH2P that cut the clip short.
 		if err := c.dev.Push(ctx, sp.URL); err == nil {
@@ -435,11 +442,11 @@ func (c *Conductor) speakClip(ctx context.Context, sp Speech) Outcome {
 			// back to the Bluetooth source (the PC's Husic) by itself.
 			// Real OH2P: heard once, the Bluetooth source back at once, no refetch.
 			if err := c.dev.SetLoop(ctx, loopOnce); err == nil && c.awaitPlayed(ctx, sp) {
-				return Outcome{Voice: VoiceEdge}
+				return Outcome{Voice: clipVoice}
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return Outcome{Voice: VoiceEdge, Err: err}
+			return Outcome{Voice: clipVoice, Err: err}
 		}
 		c.dev.Control(ctx, xiaomi.OpStop) // never stack two voices
 		// Give the player a moment to settle: right after a stop, the native

@@ -25,8 +25,11 @@ type Say struct {
 	At     time.Time `json:"at"`
 	Source string    `json:"source"`
 	Text   string    `json:"text"`
-	Voice  string    `json:"voice"` // edge / native / "" while queued
-	Err    string    `json:"err,omitempty"`
+	Voice  string    `json:"voice"` // edge / native / pc / quiet / "" while queued
+	// Choice is the voice the line was rendered with (voice.Option.ID);
+	// "" for rows recorded before voices could be chosen.
+	Choice string `json:"choice,omitempty"`
+	Err    string `json:"err,omitempty"`
 }
 
 // Heard is one sentence the owner said to Xiao Ai and what we did about it.
@@ -41,7 +44,8 @@ type Store struct{ db *sql.DB }
 
 const schema = `
 CREATE TABLE IF NOT EXISTS says (id TEXT PRIMARY KEY, at INTEGER NOT NULL, source TEXT NOT NULL,
-  text TEXT NOT NULL, voice TEXT NOT NULL DEFAULT '', err TEXT NOT NULL DEFAULT '');
+  text TEXT NOT NULL, voice TEXT NOT NULL DEFAULT '', err TEXT NOT NULL DEFAULT '',
+  choice TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS says_at ON says(at);
 CREATE TABLE IF NOT EXISTS heard (at INTEGER NOT NULL, query TEXT NOT NULL, action TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS heard_at ON heard(at);
@@ -59,7 +63,33 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: %w", err)
 	}
+	// Rows recorded before voices could be chosen have no choice column yet.
+	if !hasColumn(db, "says", "choice") {
+		if _, err := db.Exec(`ALTER TABLE says ADD COLUMN choice TEXT NOT NULL DEFAULT ''`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: %w", err)
+		}
+	}
 	return &Store{db: db}, nil
+}
+
+// hasColumn reports whether table has column (SQLite PRAGMA table_info).
+func hasColumn(db *sql.DB, table, column string) bool {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == column {
+			return true
+		}
+	}
+	return false
 }
 
 // Close closes the database.
@@ -67,7 +97,7 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // AddSay records a queued line.
 func (s *Store) AddSay(x Say) error {
-	_, err := s.db.Exec(`INSERT INTO says (id, at, source, text) VALUES (?, ?, ?, ?)`, x.ID, x.At.UnixMilli(), x.Source, x.Text)
+	_, err := s.db.Exec(`INSERT INTO says (id, at, source, text, choice) VALUES (?, ?, ?, ?, ?)`, x.ID, x.At.UnixMilli(), x.Source, x.Text, x.Choice)
 	return err
 }
 
@@ -89,7 +119,7 @@ func (s *Store) FinishSay(id, voice, errText string) error {
 
 // Says returns up to n lines, newest first.
 func (s *Store) Says(n int) ([]Say, error) {
-	rows, err := s.db.Query(`SELECT id, at, source, text, voice, err FROM says ORDER BY at DESC LIMIT ?`, n)
+	rows, err := s.db.Query(`SELECT id, at, source, text, voice, choice, err FROM says ORDER BY at DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +128,7 @@ func (s *Store) Says(n int) ([]Say, error) {
 	for rows.Next() {
 		var x Say
 		var at int64
-		if err := rows.Scan(&x.ID, &at, &x.Source, &x.Text, &x.Voice, &x.Err); err != nil {
+		if err := rows.Scan(&x.ID, &at, &x.Source, &x.Text, &x.Voice, &x.Choice, &x.Err); err != nil {
 			return nil, err
 		}
 		x.At = time.UnixMilli(at)

@@ -37,9 +37,17 @@ var (
 	ErrDuplicate   = errors.New("announcer: same line said moments ago")
 )
 
-// Renderer makes a clip (voice.Voice).
+// Renderer makes a clip (voice.Voice). RenderNamed renders with one voice
+// id; Render with the current one. A renderer that only knows Render (tests,
+// old callers) is still accepted.
 type Renderer interface {
 	Render(ctx context.Context, text string) (voice.Clip, error)
+}
+
+// NamedRenderer is a Renderer that can pick the voice per line. voice.Voice
+// in catalog mode implements it; the id is a voice.Option.ID.
+type NamedRenderer interface {
+	RenderNamed(ctx context.Context, text, id string) (voice.Clip, error)
 }
 
 // Publisher exposes a clip file as an /a/ link (audio.Host).
@@ -59,6 +67,9 @@ type Request struct {
 	Volume int
 	Native bool // Xiao Ai's own voice (panel / CLI test)
 	Loud   bool // speaks even during do-not-disturb (the morning report)
+	// Voice, if set, picks the voice for this line (a voice.Option.ID:
+	// a Fish voice, edge, native). Empty = the renderer's current voice.
+	Voice string
 }
 
 // Recorder keeps the history somewhere durable (store). Spoken is called from
@@ -79,8 +90,11 @@ type Entry struct {
 	At     time.Time `json:"at"`
 	Source string    `json:"source"`
 	Text   string    `json:"text"`
-	Voice  string    `json:"voice"` // edge / native / "" while queued
-	Err    string    `json:"err,omitempty"`
+	Voice  string    `json:"voice"` // edge / native / pc / quiet / "" while queued
+	// Choice is the voice option the line was rendered with (a
+	// voice.Option.ID: fish 温柔, edge, native); "" for old rows.
+	Choice string `json:"choice,omitempty"`
+	Err    string `json:"err,omitempty"`
 }
 
 // Announcer is safe for concurrent use.
@@ -133,7 +147,7 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 			return Result{}, voice.ErrTooLong
 		}
 		a.Quiet.Hold()
-		e := Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Voice: VoiceQuiet}
+		e := Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Voice: VoiceQuiet, Choice: req.Voice}
 		a.mu.Lock()
 		a.history = append(a.history, &e)
 		a.mu.Unlock()
@@ -148,12 +162,23 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 	sp := conductor.Speech{Text: text, Volume: req.Volume}
 	var clip voice.Clip
 	var err error
-	if req.Native {
+	if req.Native || req.Voice == voice.VoiceNative {
 		err = errNative
 		if utf8.RuneCountInString(text) > voice.MaxRunes {
 			err = voice.ErrTooLong
 		} else if text == "" {
 			err = voice.ErrEmpty
+		}
+	} else if nr, ok := a.r.(NamedRenderer); ok && req.Voice != "" {
+		clip, err = nr.RenderNamed(ctx, req.Text, req.Voice)
+		// A Fish voice that cannot be made (network, key, quota) falls back to
+		// Xiaoxiao for this line; if that fails too, the speaker's own voice
+		// below still calls the owner.
+		if err != nil && req.Voice != "edge" && !errors.Is(err, voice.ErrTooLong) && !errors.Is(err, voice.ErrEmpty) {
+			clip, err = nr.RenderNamed(ctx, req.Text, "edge")
+			if err == nil {
+				req.Voice = "edge" // the line is in Xiaoxiao's voice now
+			}
 		}
 	} else {
 		clip, err = a.r.Render(ctx, req.Text)
@@ -167,9 +192,10 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 		// Edge is down: Xiao Ai's own voice still calls the owner.
 	default:
 		sp.URL, sp.Duration = a.pub.Speech(clip.Path), clip.Duration
+		sp.Choice = req.Voice
 		sp.Relink = func() string { return a.pub.Speech(clip.Path) }
 	}
-	e := &Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text}
+	e := &Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Choice: req.Voice}
 	a.mu.Lock()
 	a.history = append(a.history, e)
 	if len(a.history) > historySize {
@@ -184,7 +210,16 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 	go func() {
 		o := <-done
 		a.mu.Lock()
-		e.Voice = string(o.Voice)
+		switch {
+		case o.Voice == "pc":
+			e.Voice = "pc" // played on the PC: the panel says 电脑
+		case errors.Is(err, errNative) || req.Native:
+			e.Voice = string(o.Voice) // native
+		case o.Voice == conductor.VoiceEdge && req.Voice != "":
+			e.Voice = req.Voice // a clip: which voice made it (fish-… / edge)
+		default:
+			e.Voice = string(o.Voice)
+		}
 		if o.Err != nil {
 			e.Err = o.Err.Error()
 		}
