@@ -17,10 +17,14 @@ import (
 // output plays mp3 clips on the default Windows output device. The device
 // is opened on the first clip and suspended between clips, so an idle PC is
 // not holding the Bluetooth link open with silence.
+//
+// Clips do not all share one sample rate: Xiaoxiao is 24 kHz, Fish Audio
+// voices are 32 kHz. One oto context plays one rate, so a clip of another
+// rate gets its own context, kept per rate (the window's output device
+// accepts both resamples in WASAPI shared mode).
 type output struct {
 	mu   sync.Mutex
-	ctx  *oto.Context
-	rate int
+	ctxs map[int]*oto.Context
 }
 
 // leadIn: a Bluetooth link that was idle eats the first few hundred ms.
@@ -33,22 +37,25 @@ func (o *output) Play(ctx context.Context, clip []byte) error {
 	if err != nil {
 		return err
 	}
-	if o.ctx == nil {
-		c, ready, err := oto.NewContext(&oto.NewContextOptions{SampleRate: d.SampleRate(), ChannelCount: 2, Format: oto.FormatSignedInt16LE})
+	rate := d.SampleRate()
+	if o.ctxs == nil {
+		o.ctxs = map[int]*oto.Context{}
+	}
+	c := o.ctxs[rate]
+	if c == nil {
+		var ready chan struct{}
+		c, ready, err = oto.NewContext(&oto.NewContextOptions{SampleRate: rate, ChannelCount: 2, Format: oto.FormatSignedInt16LE})
 		if err != nil {
 			return fmt.Errorf("open output: %w", err)
 		}
 		<-ready
-		o.ctx, o.rate = c, d.SampleRate()
-	} else if err := o.ctx.Resume(); err != nil {
+		o.ctxs[rate] = c
+	} else if err := c.Resume(); err != nil {
 		return fmt.Errorf("resume output: %w", err)
 	}
-	defer o.ctx.Suspend()
-	if d.SampleRate() != o.rate {
-		return fmt.Errorf("clip is %d Hz, output opened at %d Hz", d.SampleRate(), o.rate)
-	}
-	silence := make([]byte, int(leadIn.Seconds()*float64(o.rate))*4)
-	p := o.ctx.NewPlayer(io.MultiReader(bytes.NewReader(silence), d))
+	defer c.Suspend()
+	silence := make([]byte, int(leadIn.Seconds()*float64(rate))*4)
+	p := c.NewPlayer(io.MultiReader(bytes.NewReader(silence), d))
 	defer p.Close()
 	p.Play()
 	for p.IsPlaying() {
@@ -59,5 +66,5 @@ func (o *output) Play(ctx context.Context, clip []byte) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return o.ctx.Err()
+	return c.Err()
 }
