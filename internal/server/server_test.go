@@ -582,7 +582,7 @@ func TestVoiceCatalogueSettingsAndStatus(t *testing.T) {
 	if c := do(s.Public(), "POST", "/api/settings", `{"voice":"native"}`, ok).Code; c != 204 {
 		t.Fatalf("native = %d", c)
 	}
-	if c := do(s.Internal(), "POST", "/v1/say", `{"text":"主人。","source":"bot:alert"}`, map[string]string{"Authorization": "Bearer bot-key"}).Code; c != 202 || say.got[2].Native != true {
+	if c := do(s.Internal(), "POST", "/v1/say", `{"text":"主人。","source":"bot:alert"}`, map[string]string{"Authorization": "Bearer bot-key"}).Code; c != 202 || say.got[2].Native != true || say.got[2].Voice != "fish-"+voice.FishGentle {
 		t.Fatalf("native say = %d %+v", c, say.got)
 	}
 }

@@ -215,7 +215,7 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 			e.Voice = "pc" // played on the PC: the panel says 电脑
 		case errors.Is(err, errNative) || req.Native:
 			e.Voice = string(o.Voice) // native
-		case o.Voice == conductor.VoiceEdge && req.Voice != "":
+		case sp.URL != "" && req.Voice != "":
 			e.Voice = req.Voice // a clip: which voice made it (fish-… / edge)
 		default:
 			e.Voice = string(o.Voice)

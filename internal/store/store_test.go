@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -116,5 +117,31 @@ func TestOrphanedQueuedLinesAreMarkedOnStart(t *testing.T) {
 		if x.ID == "lost" && x.Err != "服务重启了，这句没念成" || x.ID == "done" && x.Err != "" {
 			t.Fatalf("says = %+v", got)
 		}
+	}
+}
+
+// A database created before voices could be chosen gets the choice column on
+// open, and its old rows still read back.
+func TestOldDatabaseGainsChoiceColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE says (id TEXT PRIMARY KEY, at INTEGER NOT NULL, source TEXT NOT NULL,
+  text TEXT NOT NULL, voice TEXT NOT NULL DEFAULT '', err TEXT NOT NULL DEFAULT '');
+  INSERT INTO says (id, at, source, text, voice) VALUES ('old', 1000, 'claude', '旧的一句。', 'edge');`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.AddSay(Say{ID: "new", At: time.Unix(2, 0), Source: "claude", Text: "新的一句。", Choice: "fish-x"})
+	got, err := s.Says(10)
+	if err != nil || len(got) != 2 || got[0].Choice != "fish-x" || got[1].ID != "old" || got[1].Choice != "" {
+		t.Fatalf("says = %+v %v", got, err)
 	}
 }

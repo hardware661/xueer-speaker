@@ -201,6 +201,20 @@ func (s *Server) voiceChoice(v string) string {
 	return s.currentVoice(v).ID
 }
 
+// voiceForSay is the option a stored setting means for a rendered line:
+// Xiao Ai's own voice has no clip, so a "native" setting maps to the first
+// synthesized option (and doSay turns the request native anyway).
+func (s *Server) voiceForSay() string {
+	o := s.currentVoice(s.Voice())
+	if o.Engine == "native" {
+		if len(s.cfg.Voices) != 0 {
+			return s.cfg.Voices[0].ID
+		}
+		return voice.VoiceAuto
+	}
+	return o.ID
+}
+
 // currentVoice is the stored setting read as a catalogue option: unknown
 // values (including the old "auto") are the first option (温柔). With no
 // catalogue the old auto/native pair stays.
@@ -771,8 +785,9 @@ func (s *Server) doSay(w http.ResponseWriter, ctx context.Context, req announcer
 		req.Native = true
 	}
 	if req.Voice == "" {
-		req.Voice = s.voiceChoice(s.Voice())
+		req.Voice = s.voiceForSay()
 	}
+
 	res, err := s.say.Say(ctx, req)
 	if err != nil {
 		code, status := sayError(err)
