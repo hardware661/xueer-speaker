@@ -68,11 +68,12 @@ type Hub struct {
 	key  string
 	play sync.Mutex // one line at a time, like the speaker
 
-	mu        sync.Mutex
-	cur       *conn
-	state     *State
-	dictating bool // the PC says the owner is dictating
-	waiting   map[string]chan string
+	mu         sync.Mutex
+	cur        *conn
+	state      *State
+	dictating  bool      // the PC says the owner is dictating
+	quietUntil time.Time // last positive signal during a short reconnect or delayed state POST
+	waiting    map[string]chan string
 }
 
 // New returns a Hub accepting the PC with key.
@@ -88,11 +89,11 @@ func (h *Hub) Online() bool {
 }
 
 // Dictating reports whether the owner is dictating on the PC right now.
-// Unknown (the PC is not connected) is false.
+// Keep a short grace period for a known active round across reconnects.
 func (h *Hub) Dictating() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.cur != nil && h.dictating
+	return h.dictating || time.Now().Before(h.quietUntil)
 }
 
 // holdPoll is how often a waiting line looks whether the round has ended.
@@ -177,6 +178,13 @@ func (h *Hub) run(ctx context.Context, j Job, limit time.Duration) error {
 		case "":
 			return nil
 		case Interrupted:
+			// A local stop can win the race against the periodic state report.
+			// Don't use up all retries and fall through to the physical speaker.
+			h.mu.Lock()
+			if !h.dictating && time.Until(h.quietUntil) < time.Second {
+				h.quietUntil = time.Now().Add(time.Second)
+			}
+			h.mu.Unlock()
 			return ErrInterrupted
 		}
 		return fmt.Errorf("pcmouth: %s", e)
@@ -191,6 +199,9 @@ func (h *Hub) run(ctx context.Context, j Job, limit time.Duration) error {
 func (h *Hub) drop(c *conn) {
 	h.mu.Lock()
 	if h.cur == c {
+		if h.dictating {
+			h.quietUntil = time.Now().Add(5 * time.Second)
+		}
 		h.cur, h.state, h.dictating = nil, nil, false
 	}
 	h.mu.Unlock()
@@ -227,6 +238,7 @@ func (h *Hub) report(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Dictating != nil {
 			h.dictating = *in.Dictating
+			h.quietUntil = time.Time{}
 		}
 	}
 	h.mu.Unlock()
@@ -253,8 +265,14 @@ func (h *Hub) listen(w http.ResponseWriter, r *http.Request) {
 	c := &conn{jobs: make(chan Job), gone: make(chan struct{})}
 	h.mu.Lock()
 	old := h.cur
-	h.cur = c           // the newest PC connection wins
-	h.dictating = false // until this connection says otherwise
+	h.cur = c // the newest PC connection wins
+	if h.dictating {
+		h.quietUntil = time.Now().Add(5 * time.Second)
+	}
+	h.dictating = r.Header.Get("X-PC-Dictating") == "1"
+	if r.Header.Get("X-PC-Dictating") == "0" {
+		h.quietUntil = time.Time{}
+	}
 	h.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -373,8 +391,14 @@ func (r *router) say(sp conductor.Speech) conductor.Outcome {
 		switch {
 		case err == nil:
 			return conductor.Outcome{Voice: VoicePC}
-		case errors.Is(err, ErrInterrupted) && take < maxRetakes:
+		case errors.Is(err, ErrInterrupted):
+			if take >= maxRetakes {
+				return conductor.Outcome{Err: err}
+			}
 			continue // said again once the round ends
+		}
+		if r.h.Dictating() && take < maxRetakes {
+			continue
 		}
 		return <-r.sp.Speak(sp)
 	}

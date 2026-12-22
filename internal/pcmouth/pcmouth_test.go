@@ -427,3 +427,66 @@ func TestDropAfterHandOverWaitsForThePC(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestShortReconnectDoesNotReleaseDictation(t *testing.T) {
+	h := New("pc-key")
+	srv := httptest.NewServer(h.Handler())
+	defer srv.Close()
+	stop := agent(t, srv.URL, func(Job) string { return "" })
+	report(srv.URL, `{"dictating":true}`)
+	stop()
+	waitOnline(t, h, false)
+	sp := &fakeSpeaker{}
+	out := h.Route(sp).Speak(conductor.Speech{URL: "sample"})
+	select {
+	case <-out:
+		t.Fatal("fell back to speaker during reconnect")
+	case <-time.After(150 * time.Millisecond):
+	}
+	defer agent(t, srv.URL, func(Job) string { return "" })()
+	select {
+	case <-out:
+		t.Fatal("played before fresh state")
+	case <-time.After(150 * time.Millisecond):
+	}
+	report(srv.URL, `{"dictating":false}`)
+	select {
+	case o := <-out:
+		if o.Voice != VoicePC || sp.said() != 0 {
+			t.Fatal(o)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not resume")
+	}
+}
+
+func TestInterruptedBeforeStateDoesNotLeakToSpeaker(t *testing.T) {
+	h := New("pc-key")
+	srv := httptest.NewServer(h.Handler())
+	defer srv.Close()
+	var calls jobs
+	defer agent(t, srv.URL, func(j Job) string {
+		calls.add(j.URL)
+		if len(calls.list()) == 1 {
+			return Interrupted
+		}
+		return ""
+	})()
+	out := h.Route(&fakeSpeaker{}).Speak(conductor.Speech{URL: "sample"})
+	select {
+	case <-out:
+		t.Fatal("retried before dictation state arrived")
+	case <-time.After(200 * time.Millisecond):
+	}
+	report(srv.URL, `{"dictating":true}`)
+	time.Sleep(100 * time.Millisecond)
+	report(srv.URL, `{"dictating":false}`)
+	select {
+	case o := <-out:
+		if o.Voice != VoicePC || len(calls.list()) != 2 {
+			t.Fatal(o)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not resume")
+	}
+}

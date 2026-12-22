@@ -201,6 +201,13 @@ func (a *Agent) listen(ctx context.Context) error {
 	req, _ := http.NewRequestWithContext(ctx, "GET", a.Base+"/pc/listen", nil)
 	req.Header.Set("Authorization", "Bearer "+a.Key)
 	req.Header.Set("Accept", "text/event-stream")
+	if a.Dictating != nil {
+		if a.dictating() {
+			req.Header.Set("X-PC-Dictating", "1")
+		} else {
+			req.Header.Set("X-PC-Dictating", "0")
+		}
+	}
 	timeout := a.ConnectTimeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
