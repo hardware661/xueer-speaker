@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/hardware661/xueer-speaker/internal/audio"
@@ -22,6 +25,7 @@ import (
 // speaker's own volume, do-not-disturb (ours, which keeps lines, plus Xiao
 // Ai's own switch) and "do".
 type controls struct {
+	dndMu sync.Mutex // serialize device changes and reports with the expiry watcher
 	dev   *device
 	quiet *control.Quiet
 	ann   *announcer.Announcer
@@ -56,18 +60,25 @@ func (c *controls) DNDState() tools.DNDState {
 // DND switches both layers. Xiao Ai's own switch is best effort: ours is the
 // one that keeps our lines quiet.
 func (c *controls) DND(ctx context.Context, on bool, until string) (tools.DNDState, error) {
+	c.dndMu.Lock()
+	defer c.dndMu.Unlock()
 	if on {
 		t, err := control.ParseUntil(until, time.Now())
 		if err != nil {
 			return tools.DNDState{}, err
 		}
-		c.quiet.Start(t)
-		c.store.SetSetting("dnd_until", fmt.Sprint(t.Unix()))
+		expired, err := c.quiet.Start(t)
+		if err != nil {
+			return tools.DNDState{}, err
+		}
+		c.report(ctx, expired)
 		c.xiaoAi(ctx, true)
 		return tools.DNDState{On: true, Until: t.Format("15:04")}, nil
 	}
-	held := c.quiet.Stop()
-	c.store.SetSetting("dnd_until", "")
+	held, _, err := c.quiet.Stop(false)
+	if err != nil {
+		return tools.DNDState{}, err
+	}
 	c.xiaoAi(ctx, false)
 	c.report(ctx, held)
 	return tools.DNDState{Held: held}, nil
@@ -93,9 +104,45 @@ func (c *controls) report(ctx context.Context, held int) {
 
 // restore brings back a do-not-disturb that was on before a restart.
 func (c *controls) restore() {
-	var unix int64
-	if _, err := fmt.Sscan(c.store.Setting("dnd_until", ""), &unix); err == nil && time.Unix(unix, 0).After(time.Now()) {
-		c.quiet.Start(time.Unix(unix, 0))
+	// Keep the seconds key readable by older versions. The snapshot also
+	// preserves subsecond deadlines and sessions that expired during downtime.
+	var state control.QuietState
+	unix, err := strconv.ParseInt(c.store.Setting("dnd_until", ""), 10, 64)
+	if err == nil && unix > 0 {
+		raw := c.store.Setting("dnd_session", "")
+		if json.Unmarshal([]byte(raw), &state) != nil || state.Until.Unix() != unix || state.Held < 0 {
+			state = control.QuietState{Until: time.Unix(unix, 0)}
+		}
+		state.Until = state.Until.Local()
+	}
+	c.quiet.Restore(state, c.saveQuiet)
+}
+
+func (c *controls) saveQuiet(state control.QuietState) error {
+	values := map[string]string{"dnd_until": "", "dnd_session": ""}
+	if !state.Until.IsZero() {
+		raw, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		values["dnd_session"] = string(raw)
+		values["dnd_until"] = strconv.FormatInt(state.Until.Unix(), 10)
+	}
+	return c.store.SetSettings(values)
+}
+
+func (c *controls) expire(ctx context.Context) {
+	c.dndMu.Lock()
+	defer c.dndMu.Unlock()
+	held, ended, err := c.quiet.Stop(true)
+	if err != nil {
+		c.log.Warn("expire do-not-disturb", "err", err)
+		return
+	}
+	if ended {
+		c.xiaoAi(ctx, false)
+		c.report(ctx, held)
+		c.log.Info("do-not-disturb ended", "held", held)
 	}
 }
 
@@ -109,12 +156,7 @@ func (c *controls) watch(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if held, ended := c.quiet.Expired(); ended {
-			c.store.SetSetting("dnd_until", "")
-			c.xiaoAi(ctx, false)
-			c.report(ctx, held)
-			c.log.Info("do-not-disturb ended", "held", held)
-		}
+		c.expire(ctx)
 	}
 }
 

@@ -63,10 +63,10 @@ func TestQuietHoldsLinesAndReportsOnce(t *testing.T) {
 	}
 	q.Hold()
 	q.Hold()
-	if held := q.Stop(); held != 2 {
+	if held, _, _ := q.Stop(false); held != 2 {
 		t.Fatalf("held = %d", held)
 	}
-	if q.On() || q.Stop() != 0 {
+	if n, ended, err := q.Stop(false); q.On() || n != 0 || ended || err != nil {
 		t.Fatal("stop twice")
 	}
 	q.Start(now.Add(time.Hour))
@@ -75,10 +75,42 @@ func TestQuietHoldsLinesAndReportsOnce(t *testing.T) {
 	if q.On() {
 		t.Fatal("still on after until")
 	}
-	if held, expired := q.Expired(); !expired || held != 1 {
+	if held, expired, _ := q.Stop(true); !expired || held != 1 {
 		t.Fatalf("expired = %d %v", held, expired)
 	}
-	if _, expired := q.Expired(); expired {
+	if _, expired, _ := q.Stop(true); expired {
 		t.Fatal("expired reported twice")
+	}
+}
+
+func TestQuietRestoresStartAndCountAcrossExtension(t *testing.T) {
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	now := start
+	var saved QuietState
+	save := func(s QuietState) error { saved = s; return nil }
+	q := &Quiet{Now: func() time.Time { return now }}
+	q.Restore(QuietState{}, save)
+	if _, err := q.Start(start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := q.Hold(); !ok || err != nil {
+		t.Fatalf("hold: %v %v", ok, err)
+	}
+	now = now.Add(time.Minute)
+	restored := &Quiet{Now: q.Now}
+	restored.Restore(saved, save)
+	end := start.Add(2 * time.Hour)
+	if _, err := restored.Start(end); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Started != start || saved.Until != end || saved.Held != 1 {
+		t.Fatalf("extended: %+v", saved)
+	}
+	now = end
+	if ok, err := restored.Hold(); ok || err != nil {
+		t.Fatalf("late hold: %v %v", ok, err)
+	}
+	if n, ended, err := restored.Stop(true); !ended || err != nil || n != 1 || saved != (QuietState{}) {
+		t.Fatalf("expired: %v %v %v %+v", n, ended, err, saved)
 	}
 }

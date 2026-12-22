@@ -67,14 +67,20 @@ func ParseUntil(s string, now time.Time) (time.Time, error) {
 	return t, nil
 }
 
+// QuietState contains no line contents. A zero Until means off.
+type QuietState struct {
+	Started, Until time.Time
+	Held           int
+}
+
 // Quiet is our own do-not-disturb: while it is on, lines are kept but not
 // spoken. Safe for concurrent use.
 type Quiet struct {
 	Now func() time.Time
 
 	mu    sync.Mutex
-	until time.Time
-	held  int
+	state QuietState
+	save  func(QuietState) error
 }
 
 func (q *Quiet) now() time.Time {
@@ -84,59 +90,79 @@ func (q *Quiet) now() time.Time {
 	return time.Now()
 }
 
-// Start switches it on until t (a new Start moves the end, keeps the count).
-func (q *Quiet) Start(t time.Time) {
-	q.mu.Lock()
-	q.until = t
-	q.mu.Unlock()
-}
-
-// On reports whether lines are being held right now.
-func (q *Quiet) On() bool {
+// Restore installs a snapshot and its writer before serving requests.
+func (q *Quiet) Restore(state QuietState, save func(QuietState) error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return !q.until.IsZero() && q.now().Before(q.until)
+	q.state, q.save = state, save
 }
 
-// Until is when it ends; zero when off.
+// commit runs under mu so an older hold cannot overwrite a stop.
+func (q *Quiet) commit(next QuietState) error {
+	if q.save != nil {
+		if err := q.save(next); err != nil {
+			return err
+		}
+	}
+	q.state = next
+	return nil
+}
+
+// Start extends an active session without resetting its start or count.
+// An expired session not yet collected by the watcher is returned for reporting.
+func (q *Quiet) Start(t time.Time) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	next := q.state
+	now := q.now()
+	expired := 0
+	if !now.Before(next.Until) {
+		expired = next.Held
+		next = QuietState{Started: now}
+	}
+	next.Until = t
+	if err := q.commit(next); err != nil {
+		return 0, err
+	}
+	return expired, nil
+}
+
+func (q *Quiet) On() bool { return !q.Until().IsZero() }
+
 func (q *Quiet) Until() time.Time {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.until.IsZero() || !q.now().Before(q.until) {
+	if !q.now().Before(q.state.Until) {
 		return time.Time{}
 	}
-	return q.until
+	return q.state.Until
 }
 
-// Hold counts one line kept quiet.
-func (q *Quiet) Hold() {
-	q.mu.Lock()
-	q.held++
-	q.mu.Unlock()
-}
-
-// Stop switches it off and returns how many lines were held (0 if it was
-// already off).
-func (q *Quiet) Stop() int {
+// Hold checks the deadline and counts a line in one operation.
+func (q *Quiet) Hold() (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.until.IsZero() {
-		return 0
+	next := q.state
+	if !q.now().Before(next.Until) {
+		return false, nil
 	}
-	n := q.held
-	q.until, q.held = time.Time{}, 0
-	return n
+	next.Held++
+	if err := q.commit(next); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// Expired reports, once, that the end time passed by itself, with the
-// number of lines held; the caller then switches Xiao Ai's own one off.
-func (q *Quiet) Expired() (int, bool) {
+// Stop consumes the count exactly once. Automatic stops only claim expired sessions.
+func (q *Quiet) Stop(onlyExpired bool) (int, bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.until.IsZero() || q.now().Before(q.until) {
-		return 0, false
+	if q.state.Until.IsZero() || (onlyExpired && q.now().Before(q.state.Until)) {
+		return 0, false, nil
 	}
-	n := q.held
-	q.until, q.held = time.Time{}, 0
-	return n, true
+	n := q.state.Held
+	if err := q.commit(QuietState{}); err != nil {
+		return 0, false, err
+	}
+	return n, true, nil
 }

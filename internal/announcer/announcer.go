@@ -142,7 +142,7 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 	if err := a.admit(req.Source, text); err != nil {
 		return Result{}, err
 	}
-	if a.Quiet != nil && !req.Loud && a.Quiet.On() {
+	if a.Quiet != nil && !req.Loud {
 		if text == "" {
 			a.forget(req.Source, text)
 			return Result{}, voice.ErrEmpty
@@ -151,18 +151,24 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 			a.forget(req.Source, text)
 			return Result{}, voice.ErrTooLong
 		}
-		a.Quiet.Hold()
-		e := Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Voice: VoiceQuiet, Choice: req.Voice}
-		a.mu.Lock()
-		a.history = append(a.history, &e)
-		a.mu.Unlock()
-		if a.rec != nil {
-			q := e
-			q.Voice = ""
-			a.rec.Queued(q)
-			a.rec.Spoken(e)
+		held, err := a.Quiet.Hold()
+		if err != nil {
+			a.forget(req.Source, text)
+			return Result{}, err
 		}
-		return Result{ID: e.ID}, nil
+		if held {
+			e := Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Voice: VoiceQuiet, Choice: req.Voice}
+			a.mu.Lock()
+			a.history = append(a.history, &e)
+			a.mu.Unlock()
+			if a.rec != nil {
+				q := e
+				q.Voice = ""
+				a.rec.Queued(q)
+				a.rec.Spoken(e)
+			}
+			return Result{ID: e.ID}, nil
+		}
 	}
 	sp := conductor.Speech{Text: text, Volume: req.Volume}
 	var clip voice.Clip

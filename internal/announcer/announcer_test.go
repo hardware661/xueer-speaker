@@ -205,7 +205,7 @@ func TestQuietKeepsLinesWithoutSpeaking(t *testing.T) {
 	if len(rec.adds) != 1 || len(rec.done) != 1 || rec.done[rec.adds[0].ID] != "quiet" {
 		t.Fatalf("recorded = %+v %+v", rec.adds, rec.done)
 	}
-	if n := q.Stop(); n != 1 {
+	if n, _, _ := q.Stop(false); n != 1 {
 		t.Fatalf("held = %d", n)
 	}
 	// Loud lines (the morning report) go through even while quiet.
