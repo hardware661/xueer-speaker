@@ -252,3 +252,113 @@ func TestDictationStopsTheLineAndIsReported(t *testing.T) {
 	talking.Store(false)
 	wait(t, func() bool { return !hub.Dictating() })
 }
+
+// A startup connection can remain pinned to a stale route even after the
+// system proxy is ready. Model a rejection scoped to the first HTTP/2 socket.
+func TestReconnectRetiresStaleHTTP2Connection(t *testing.T) {
+	var first string
+	var once sync.Once
+	var renewed atomic.Bool
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Error("expected HTTP/2")
+		}
+		once.Do(func() { first = r.RemoteAddr })
+		if r.RemoteAddr == first {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		renewed.Store(true)
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	a := Agent{Base: srv.URL, Client: srv.Client(), Retry: 10 * time.Millisecond, OnState: func(on bool) {
+		if on {
+			cancel()
+		}
+	}}
+	a.Run(ctx)
+	if !renewed.Load() {
+		t.Fatal("retries stayed on the rejected connection")
+	}
+}
+
+func TestDictationStopsPlaybackEvenWhileStateUploadStalls(t *testing.T) {
+	hub := pcmouth.New("test")
+	mux := http.NewServeMux()
+	mux.Handle("/pc/", hub.Handler())
+	blocked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	mux.HandleFunc("/pc/state", func(w http.ResponseWriter, r *http.Request) { once.Do(func() { close(blocked) }); <-release })
+	mux.HandleFunc("/a/clip", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("sample")) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var talking atomic.Bool
+	started, stopped := make(chan struct{}), make(chan struct{})
+	a := Agent{Base: srv.URL, Key: "test", Watch: 10 * time.Millisecond, Dictating: talking.Load, Play: func(play context.Context, _ []byte) error {
+		close(started)
+		select {
+		case <-play.Done():
+			close(stopped)
+			return play.Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	go a.Run(ctx)
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("no state upload")
+	}
+	go hub.Play(ctx, srv.URL+"/a/clip", time.Second)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no playback")
+	}
+	talking.Store(true)
+	select {
+	case <-stopped:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("dictation blocked by state upload")
+	}
+}
+
+func TestRetryAfterSilentStartupAndResume(t *testing.T) {
+	var attempts atomic.Int32
+	expired := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			<-r.Context().Done()
+			close(expired)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var online atomic.Bool
+	a := Agent{Base: srv.URL, Client: srv.Client(), Retry: time.Minute, ConnectTimeout: 50 * time.Millisecond, OnState: online.Store}
+	go a.Run(ctx)
+	select {
+	case <-expired:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("silent connection not retired")
+	}
+	a.SetPaused(true)
+	a.SetPaused(false)
+	wait(t, online.Load)
+}

@@ -33,6 +33,8 @@ type Agent struct {
 	Log       *log.Logger   // nil = silent
 	Retry     time.Duration // first reconnect delay, doubling to MaxRetry (2 s)
 
+	// ConnectTimeout limits the wait for listen headers, not the stream (15 s).
+	ConnectTimeout time.Duration
 	// MaxRetry caps the reconnect delay (1 min).
 	MaxRetry time.Duration
 	// OnState, if set, hears every change: connected to the server or not.
@@ -42,14 +44,12 @@ type Agent struct {
 	// of each change and holds lines meanwhile, and a line being said stops
 	// when a round starts (the server says it again afterwards).
 	Dictating func() bool
-	Watch     time.Duration // 300 ms
+	Watch     time.Duration // 150 ms
 
-	mu      sync.Mutex
-	paused  bool
-	saying  sync.WaitGroup // lines being said right now
-	wake    chan struct{}  // closed when paused changes
-	stops   map[uint64]context.CancelCauseFunc
-	stopSeq uint64
+	mu     sync.Mutex
+	paused bool
+	saying sync.WaitGroup // lines being said right now
+	wake   chan struct{}  // closed when paused changes
 }
 
 // errDictating is what a line stopped by dictation reports to the server.
@@ -57,13 +57,11 @@ var errDictating = errors.New(pcmouth.Interrupted)
 
 func (a *Agent) dictating() bool { return a.Dictating != nil && a.Dictating() }
 
-// interrupt stops every line being said: the owner started dictating.
-func (a *Agent) interrupt() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, stop := range a.stops {
-		stop(errDictating)
+func (a *Agent) watchInterval() time.Duration {
+	if a.Watch > 0 {
+		return a.Watch
 	}
+	return 150 * time.Millisecond
 }
 
 // EarDictating reads xueer-ear's status.json (%LOCALAPPDATA%\XueerEar):
@@ -164,6 +162,12 @@ func (a *Agent) Run(ctx context.Context) {
 		began := time.Now()
 		err := a.listen(lctx)
 		cancel()
+		// During sign-in the first route can be rejected. HTTP/2 otherwise
+		// reuses that same connection across retries indefinitely. Retire
+		// idle sockets only on our own client; never interrupt active jobs.
+		if a.Client != nil {
+			a.Client.CloseIdleConnections()
+		}
 		a.state(false)
 		if ctx.Err() != nil {
 			return
@@ -178,6 +182,9 @@ func (a *Agent) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-changed:
+			delay = retry
+			continue
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, maxRetry)
@@ -194,7 +201,13 @@ func (a *Agent) listen(ctx context.Context) error {
 	req, _ := http.NewRequestWithContext(ctx, "GET", a.Base+"/pc/listen", nil)
 	req.Header.Set("Authorization", "Bearer "+a.Key)
 	req.Header.Set("Accept", "text/event-stream")
+	timeout := a.ConnectTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	connecting := time.AfterFunc(timeout, cancel)
 	resp, err := a.client().Do(req)
+	connecting.Stop()
 	if err != nil {
 		return err
 	}
@@ -243,21 +256,29 @@ func (a *Agent) say(ctx context.Context, j pcmouth.Job) {
 		return
 	}
 	ctx, stop := context.WithCancelCause(ctx)
-	a.mu.Lock()
-	if a.stops == nil {
-		a.stops = map[uint64]context.CancelCauseFunc{}
+	// Local interruption must not wait on a /pc/state upload and must
+	// survive a stream reconnect while the current line finishes.
+	if a.Dictating != nil {
+		go func() {
+			ticker := time.NewTicker(a.watchInterval())
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if a.dictating() {
+						stop(errDictating)
+						return
+					}
+				}
+			}
+		}()
 	}
-	a.stopSeq++
-	n := a.stopSeq
-	a.stops[n] = stop
-	a.mu.Unlock()
 	err := a.fetchAndPlay(ctx, j.URL)
 	if errors.Is(context.Cause(ctx), errDictating) {
 		err = errDictating
 	}
-	a.mu.Lock()
-	delete(a.stops, n)
-	a.mu.Unlock()
 	stop(nil)
 	a.done(j.ID, err)
 }
@@ -277,13 +298,9 @@ func (a *Agent) report(ctx context.Context) {
 	if a.GetVolume == nil && a.Dictating == nil {
 		return
 	}
-	watch := a.Watch
-	if watch <= 0 {
-		watch = 300 * time.Millisecond
-	}
-	tick := time.NewTicker(watch)
+	tick := time.NewTicker(a.watchInterval())
 	defer tick.Stop()
-	lastVolume, sentTalk, talking := -1, false, false
+	lastVolume, sentTalk := -1, false
 	first := true
 	var volumeAt time.Time
 	for {
@@ -296,15 +313,11 @@ func (a *Agent) report(ctx context.Context) {
 		}
 		if a.Dictating != nil {
 			now := a.Dictating()
-			if now && !talking {
-				a.interrupt()
-			}
-			talking = now
 			if first || now != sentTalk {
 				body["dictating"] = now
 			}
 		}
-		if len(body) > 0 && a.post("/pc/state", body) == nil {
+		if len(body) > 0 && a.post(ctx, "/pc/state", body) == nil {
 			if v, ok := body["volume"].(int); ok {
 				lastVolume = v
 			}
@@ -326,12 +339,12 @@ func (a *Agent) done(id string, err error) {
 		msg = err.Error()
 		a.logf("job %s: %v", id, err)
 	}
-	a.post("/pc/done", map[string]string{"id": id, "err": msg})
+	a.post(context.Background(), "/pc/done", map[string]string{"id": id, "err": msg})
 }
 
-func (a *Agent) post(path string, v any) error {
+func (a *Agent) post(ctx context.Context, path string, v any) error {
 	body, _ := json.Marshal(v)
-	rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(rctx, "POST", a.Base+path, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+a.Key)
