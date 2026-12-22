@@ -4,7 +4,7 @@ const who = { claude: "Claude", codex: "Codex", grok: "Grok", ai: "AI", dnd: "�
 const botWhat = { reminder: "提醒", weather: "天气", alert: "告警", wxbot: "微信" };
 const dayName = ["日", "一", "二", "三", "四", "五", "六"];
 
-async function api(path, body, method) {
+async function api(path, body, method, expectedStatus) {
   const opt = body === undefined ? (method ? { method } : {})
     : { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   // redirect "manual": behind a login gate an expired session turns API calls into a
@@ -15,6 +15,7 @@ async function api(path, body, method) {
   if (r.status === 401 && !path.startsWith("/api/auth")) { gate(); throw new Error("login"); }
   const data = r.status === 204 ? null : await r.json().catch(() => null);
   if (!r.ok) throw new Error(zh(data?.error?.message || "HTTP " + r.status));
+  if (expectedStatus && r.status !== expectedStatus) throw new Error("未收到清空确认，请刷新后重试。");
   return data;
 }
 // At most one reload a minute, so a gate that keeps redirecting cannot loop the page.
@@ -161,9 +162,41 @@ function drawVoices(s) {
 
 // ---- 对话：说过的话在左，对小爱说的在右 ----
 const seen = new Set();
-let firstHistory = true;
+let firstHistory = true, historyEpoch = 0;
+const clearHistory = $("clear-history");
+function forgetHistory() {
+  historyEpoch++;
+  seen.clear();
+  firstHistory = true;
+  heardRuns = [];
+  $("msgs").replaceChildren(el("li", "empty", "暂无对话记录。"));
+  drawToday();
+}
+clearHistory.addEventListener("click", async () => {
+  if (!confirm("清空本服务保存的全部播报记录、对小爱说的话和合成语音缓存？\n无法撤销。设置和定时任务会保留，不清除小米云端记录，也不会取消已排队的播报。")) return;
+  clearHistory.disabled = true;
+  clearHistory.textContent = "清空中…";
+  historyEpoch++;
+  try {
+    await api("/api/history", { confirm: true }, "DELETE", 204);
+    forgetHistory();
+    try { localStorage.setItem("xs-history-cleared", String(Date.now())); } catch { /* storage disabled */ }
+  } catch (e) {
+    if (e.message !== "login") banner(e.message, true);
+  } finally {
+    clearHistory.disabled = false;
+    clearHistory.textContent = "清空记录";
+    history();
+  }
+});
+window.addEventListener("storage", (e) => {
+  if (e.key === "xs-history-cleared") { forgetHistory(); history(); }
+});
 async function history() {
+  if (clearHistory.disabled) return;
+  const epoch = historyEpoch;
   let h; try { h = await api("/api/history"); } catch { return; }
+  if (epoch !== historyEpoch || !h) return;
   $("listen").checked = h.listener;
   drawEar(h.listener ? h.ear : null);
   heardRuns = h.heard.filter((x) => x.action);

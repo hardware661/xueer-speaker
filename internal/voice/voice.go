@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -151,9 +152,10 @@ type Clip struct {
 // Several engines may be registered by name (fish, edge); RenderNamed picks
 // one per line, Render uses what SetVoice/SetEngine made current.
 type Voice struct {
-	dir    string
-	engine Engine
-	voice  string
+	cacheMu sync.RWMutex
+	dir     string
+	engine  Engine
+	voice   string
 
 	engines map[string]Engine // engine name → implementation (optional)
 	options []Option          // the catalogue; empty = single-engine mode
@@ -250,6 +252,8 @@ func (v *Voice) renderWith(ctx context.Context, eng Engine, key, text string) (C
 	if utf8.RuneCountInString(text) > MaxRunes {
 		return Clip{}, ErrTooLong
 	}
+	v.cacheMu.RLock()
+	defer v.cacheMu.RUnlock()
 	sum := sha256.Sum256([]byte(key + "\x00" + text))
 	path := filepath.Join(v.dir, hex.EncodeToString(sum[:16])+".mp3")
 	if _, err := os.Stat(path); err != nil {
@@ -282,15 +286,35 @@ func keyModel(key string) string {
 	return key
 }
 
+var clipName = regexp.MustCompile(`^[0-9a-f]{32}\.mp3(\.part)?$`)
+
+// ClearCache removes only generated speech files, including interrupted writes.
+func (v *Voice) ClearCache() error { return v.removeClips(time.Time{}) }
+
 // Prune deletes cached clips not used for maxAge.
-func (v *Voice) Prune(maxAge time.Duration) {
-	entries, _ := os.ReadDir(v.dir)
-	cut := time.Now().Add(-maxAge)
+func (v *Voice) Prune(maxAge time.Duration) { _ = v.removeClips(time.Now().Add(-maxAge)) }
+
+func (v *Voice) removeClips(before time.Time) error {
+	v.cacheMu.Lock()
+	defer v.cacheMu.Unlock()
+	entries, err := os.ReadDir(v.dir)
+	if err != nil {
+		return err
+	}
+	var result error
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && info.ModTime().Before(cut) {
-			os.Remove(filepath.Join(v.dir, e.Name()))
+		if !clipName.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.Mode().IsRegular() && (before.IsZero() || info.ModTime().Before(before)) {
+			err = os.Remove(filepath.Join(v.dir, e.Name()))
+		}
+		if err != nil && !os.IsNotExist(err) {
+			result = err
 		}
 	}
+	return result
 }
 
 // EdgeCLI runs the upstream edge-tts command (ADR 0001).

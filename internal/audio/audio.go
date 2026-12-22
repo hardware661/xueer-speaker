@@ -183,3 +183,15 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "audio/mpeg")
 	http.ServeFile(w, r, file)
 }
+
+// RevokeSpeech invalidates speech URLs even if identical audio is later
+// rendered at the same path. Song links are independent.
+func (h *Host) RevokeSpeech() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key, e := range h.links {
+		if e.file != "" {
+			delete(h.links, key)
+		}
+	}
+}

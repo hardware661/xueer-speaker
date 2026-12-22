@@ -17,6 +17,7 @@ package listener
 
 import (
 	"context"
+	"crypto/sha256"
 	"sync"
 	"time"
 
@@ -114,8 +115,8 @@ func Pace(music bool, lastHeard, now time.Time) time.Duration {
 }
 
 type ownLine struct {
-	text string
-	at   time.Time
+	digest [32]byte
+	at     time.Time
 }
 
 // New returns a listener calling deliver for each new record.
@@ -131,7 +132,7 @@ func (l *Listener) Said(text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	l.own = append(l.own, ownLine{normalize(text), now})
+	l.own = append(l.own, ownLine{sha256.Sum256([]byte(normalize(text))), now})
 	kept := l.own[:0]
 	for _, o := range l.own {
 		if now.Sub(o.at) < ownWindow {
@@ -142,11 +143,11 @@ func (l *Listener) Said(text string) {
 }
 
 func (l *Listener) isOwn(query string) bool {
-	q := normalize(query)
+	q := sha256.Sum256([]byte(normalize(query)))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, o := range l.own {
-		if o.text == q && l.now().Sub(o.at) < ownWindow {
+		if o.digest == q && l.now().Sub(o.at) < ownWindow {
 			return true
 		}
 	}

@@ -251,3 +251,23 @@ func TestFishFailureFallsBackToXiaoxiaoThenNative(t *testing.T) {
 		t.Fatalf("want native-only speech, got %+v", sp2.got[0])
 	}
 }
+
+func TestClearHistoryInvalidatesRelink(t *testing.T) {
+	a, sp, _ := newA(fakeRenderer{})
+	req := Request{Text: "fixture", Source: "panel"}
+	if _, err := a.Say(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ClearHistory(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.History(10)) != 0 || sp.got[0].Relink() != "" {
+		t.Fatal("retained history or link")
+	}
+	if _, err := a.Say(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if sp.got[1].Relink() == "" {
+		t.Fatal("new link not available")
+	}
+}

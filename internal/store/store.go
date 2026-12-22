@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, entr
 
 // Open opens (and creates) the database at path.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +282,32 @@ func (s *Store) DeleteSchedule(id int64) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearHistory commits both sides of the conversation together, then
+// truncates the WAL so it doesn't retain pre-delete copies of the pages.
+func (s *Store) ClearHistory() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{"DELETE FROM says", "DELETE FROM heard"} {
+		if _, err = tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	var busy, frames, written int
+	if err = s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &written); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return errors.New("history checkpoint busy")
 	}
 	return nil
 }

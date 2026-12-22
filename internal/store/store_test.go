@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -143,5 +145,45 @@ func TestOldDatabaseGainsChoiceColumn(t *testing.T) {
 	got, err := s.Says(10)
 	if err != nil || len(got) != 2 || got[0].Choice != "fish-x" || got[1].ID != "old" || got[1].Choice != "" {
 		t.Fatalf("says = %+v %v", got, err)
+	}
+}
+
+func TestClearHistoryRollbackAndErase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const marker = "synthetic-clear-history-marker"
+	if err := s.AddSay(Say{ID: "one", Text: marker}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddHeard(Heard{Query: marker}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("CREATE TRIGGER blocked BEFORE DELETE ON heard BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if s.ClearHistory() == nil {
+		t.Fatal("ignored failure")
+	}
+	if rows, err := s.Says(1); err != nil || len(rows) != 1 {
+		t.Fatal("partial delete")
+	}
+	if _, err := s.db.Exec("DROP TRIGGER blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, path + "-wal"} {
+		b, err := os.ReadFile(file)
+		if err != nil || bytes.Contains(b, []byte(marker)) {
+			t.Fatalf("residual history: %s (%v)", file, err)
+		}
 	}
 }

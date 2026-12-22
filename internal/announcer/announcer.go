@@ -99,6 +99,8 @@ type Entry struct {
 
 // Announcer is safe for concurrent use.
 type Announcer struct {
+	retention  sync.RWMutex
+	generation uint64
 	// Quiet, when set and on, keeps lines (recorded, voice "quiet") instead
 	// of speaking them.
 	Quiet *control.Quiet
@@ -133,6 +135,9 @@ func (a *Announcer) Record(r Recorder) { a.rec = r }
 
 // Say checks limits, renders and queues the line.
 func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
+	a.retention.RLock()
+	unlock := sync.OnceFunc(a.retention.RUnlock)
+	defer unlock()
 	text := voice.Clean(req.Text)
 	if err := a.admit(req.Source, text); err != nil {
 		return Result{}, err
@@ -193,7 +198,15 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 	default:
 		sp.URL, sp.Duration = a.pub.Speech(clip.Path), clip.Duration
 		sp.Choice = req.Voice
-		sp.Relink = func() string { return a.pub.Speech(clip.Path) }
+		generation := a.generation
+		sp.Relink = func() string {
+			a.retention.RLock()
+			defer a.retention.RUnlock()
+			if generation != a.generation {
+				return ""
+			}
+			return a.pub.Speech(clip.Path)
+		}
 	}
 	e := &Entry{ID: newID(), At: a.now(), Source: req.Source, Text: text, Choice: req.Voice}
 	a.mu.Lock()
@@ -206,6 +219,7 @@ func (a *Announcer) Say(ctx context.Context, req Request) (Result, error) {
 	if a.rec != nil {
 		a.rec.Queued(queued)
 	}
+	unlock() // Speak can block behind a queued line calling Relink.
 	done := a.sp.Speak(sp)
 	go func() {
 		o := <-done
@@ -242,6 +256,7 @@ func (a *Announcer) admit(source, text string) error {
 			kept = append(kept, s)
 		}
 	}
+	clear(a.sent[len(kept):])
 	a.sent = kept
 	mine := 0
 	for _, s := range a.sent {
@@ -286,4 +301,26 @@ func newID() string {
 	b := make([]byte, 8)
 	rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// ClearHistory serializes deletion with synthesis and Queued. Late Spoken
+// callbacks only update existing IDs. Preserve rate limits without the text.
+func (a *Announcer) ClearHistory(clearRows func() error) error {
+	a.retention.Lock()
+	defer a.retention.Unlock()
+	a.generation++
+	a.mu.Lock()
+	a.history = nil
+	for i := range a.sent {
+		a.sent[i].text = ""
+	}
+	a.mu.Unlock()
+	if pub, ok := a.pub.(interface{ RevokeSpeech() }); ok {
+		pub.RevokeSpeech()
+	}
+	var cacheErr error
+	if r, ok := a.r.(interface{ ClearCache() error }); ok {
+		cacheErr = r.ClearCache()
+	}
+	return errors.Join(cacheErr, clearRows())
 }

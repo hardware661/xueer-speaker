@@ -296,6 +296,7 @@ func (s *Server) Public() http.Handler {
 	mux.HandleFunc("GET /api/connect", s.owner(s.apiConnect))
 	mux.HandleFunc("GET /api/status", s.owner(func(w http.ResponseWriter, r *http.Request) { s.learnBase(r); s.apiStatus(w, r) }))
 	mux.HandleFunc("GET /api/history", s.owner(s.apiHistory))
+	mux.HandleFunc("DELETE /api/history", s.owner(s.sameOrigin(s.apiClearHistory)))
 	mux.HandleFunc("POST /api/say", s.owner(s.sameOrigin(s.apiSay)))
 	mux.HandleFunc("POST /api/volume", s.owner(s.sameOrigin(s.apiPanelVolume)))
 	mux.HandleFunc("POST /api/stop", s.owner(s.sameOrigin(s.apiStop)))
@@ -878,4 +879,30 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
+}
+
+func (s *Server) apiClearHistory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if !body.Confirm {
+		writeErr(w, 400, "confirmation_required", "请先确认清空对话")
+		return
+	}
+	clear := s.store.ClearHistory
+	var err error
+	if a, ok := s.say.(interface{ ClearHistory(func() error) error }); ok {
+		err = a.ClearHistory(clear)
+	} else {
+		err = clear()
+	}
+	if err != nil {
+		writeErr(w, 500, "clear_failed", "未能完全清空记录和语音缓存，请重试")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
 }
