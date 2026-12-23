@@ -38,7 +38,8 @@ const (
 
 // Track is one song ready to push.
 type Track struct {
-	URL      string // an /a/ link
+	URL      string        // an /a/ link
+	Relink   func() string // a pause can outlast the original link
 	Title    string
 	Duration time.Duration
 }
@@ -96,7 +97,7 @@ type Command struct {
 	FromVoice bool  // Xiao Ai is answering this sentence: interrupt it first
 	// Done, if set, is closed once the command has been carried out (the
 	// PC's Husic is only told to play after Xiao Ai has been silenced).
-	Done chan struct{}
+	Done chan error // buffered, receives a device error on failure
 	// Hushed, if set, is closed after the first pause→stop round, when Xiao
 	// Ai has gone quiet; the second round (in case she starts again) still
 	// follows. The PC's Husic ignores the Bluetooth pauses of that second
@@ -159,6 +160,7 @@ type Conductor struct {
 	mu      sync.Mutex
 	state   State
 	playing string // title of our song, for the panel
+	pending int    // play commands not yet resolved to a song
 
 	// session (only touched by Run's goroutine)
 	queue    Queue
@@ -190,10 +192,12 @@ func (c *Conductor) Playing() string {
 	return c.playing
 }
 
-func (c *Conductor) setPlaying(title string) {
+// Music reads one coherent snapshot. Standalone speech is not a session;
+// speech over a user pause must not make the panel say "playing".
+func (c *Conductor) Music() (state State, title string, paused bool) {
 	c.mu.Lock()
-	c.playing = title
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.state, c.playing, c.state == StateUserPaused || c.state == StateSpeaking && c.playing != ""
 }
 
 func (c *Conductor) setState(s State) {
@@ -210,7 +214,21 @@ func (c *Conductor) Speak(sp Speech) <-chan Outcome {
 }
 
 // Command queues a command. Commands are handled before pending speech.
-func (c *Conductor) Command(cmd Command) { c.cmds <- cmd }
+func (c *Conductor) Command(cmd Command) {
+	if cmd.Kind == CmdPlay {
+		c.mu.Lock()
+		c.pending++
+		c.mu.Unlock()
+	}
+	c.cmds <- cmd
+}
+
+// HasMusic includes a first track still being resolved, but not standalone speech.
+func (c *Conductor) HasMusic() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending > 0 || c.playing != ""
+}
 
 // Run owns the speaker until ctx ends.
 func (c *Conductor) Run(ctx context.Context) {
@@ -238,9 +256,20 @@ func (c *Conductor) Run(ctx context.Context) {
 }
 
 func (c *Conductor) handle(ctx context.Context, cmd Command) {
-	if cmd.Done != nil {
-		defer close(cmd.Done)
-	}
+	var err error
+	defer func() {
+		if cmd.Kind == CmdPlay {
+			c.mu.Lock()
+			c.pending--
+			c.mu.Unlock()
+		}
+		if cmd.Done != nil {
+			if err != nil {
+				cmd.Done <- err
+			}
+			close(cmd.Done)
+		}
+	}()
 	switch {
 	case cmd.FromVoice && cmd.Kind == CmdPlay:
 		// Our push replaces whatever the player holds, Xiao Ai's answer
@@ -261,11 +290,21 @@ func (c *Conductor) handle(ctx context.Context, cmd Command) {
 		c.advance(ctx)
 	case CmdNext:
 		if c.queue != nil {
-			c.advance(ctx)
+			err = c.advance(ctx)
+			// At the end of the queue there is no replacement push to
+			// silence the previous track. Voice commands already interrupted it.
+			if c.queue == nil && !cmd.FromVoice {
+				stopErr := c.dev.Control(ctx, xiaomi.OpStop)
+				if err == nil {
+					err = stopErr
+				}
+			}
 		}
 	case CmdStop:
 		if !cmd.FromVoice { // a voice stop was already interrupted above
-			c.dev.Control(ctx, xiaomi.OpStop)
+			if err = c.dev.Control(ctx, xiaomi.OpStop); err != nil {
+				return
+			}
 		}
 		c.endSession()
 	case CmdHeardPause:
@@ -273,29 +312,42 @@ func (c *Conductor) handle(ctx context.Context, cmd Command) {
 			c.pausedAt = time.Now()
 			c.setState(StateUserPaused)
 		}
-	case CmdHeardResume:
-		if c.State() == StateUserPaused {
-			c.haveLast = false
-			c.setState(StatePlaying)
-		}
 	case CmdPause:
 		if c.State() == StatePlaying {
-			c.dev.Control(ctx, xiaomi.OpPause)
+			if err = c.dev.Control(ctx, xiaomi.OpPause); err != nil {
+				return
+			}
 			c.pausedAt = time.Now()
 			c.setState(StateUserPaused)
 		}
-	case CmdResume:
+	case CmdHeardResume, CmdResume:
 		if c.State() == StateUserPaused {
-			// "play" after "pause" leaves a pushed mp3 silent on the OH2P:
-			// push the song again (it restarts).
-			if err := c.dev.Push(ctx, c.current.URL); err != nil {
-				c.advance(ctx)
-				return
-			}
-			c.haveLast, c.pushedAt = false, time.Now()
-			c.setState(StatePlaying)
+			// Native play cannot resume a pushed mp3. Re-push the same song
+			// from the start. On failure leave it paused and retryable.
+			err = c.replay(ctx)
 		}
 	}
+}
+
+func (c *Conductor) replay(ctx context.Context) error {
+	t := c.current
+	if t.Relink != nil {
+		t.URL = t.Relink()
+	}
+	return c.pushTrack(ctx, t)
+}
+
+func (c *Conductor) pushTrack(ctx context.Context, t Track) error {
+	// The speaker can fetch the link before the push request returns.
+	start := time.Now()
+	if err := c.dev.Push(ctx, t.URL); err != nil {
+		return err
+	}
+	c.current, c.haveLast, c.pushedAt = t, false, start
+	c.mu.Lock()
+	c.playing, c.state = t.Title, StatePlaying
+	c.mu.Unlock()
+	return nil
 }
 
 // interrupt silences Xiao Ai's own answer: pause→stop twice (Songloft).
@@ -315,27 +367,26 @@ func (c *Conductor) interrupt(ctx context.Context, hushed chan struct{}) {
 	}
 }
 
-func (c *Conductor) advance(ctx context.Context) {
+func (c *Conductor) advance(ctx context.Context) error {
+	var err error
 	for range 3 { // three unplayable songs in a row end the session
 		t, ok := c.queue.Next(ctx)
 		if !ok {
-			c.endSession()
-			return
+			break
 		}
-		if err := c.dev.Push(ctx, t.URL); err == nil {
-			c.current, c.haveLast, c.pushedAt = t, false, time.Now()
-			c.setPlaying(t.Title)
-			c.setState(StatePlaying)
-			return
+		if err = c.pushTrack(ctx, t); err == nil {
+			return nil
 		}
 	}
 	c.endSession()
+	return err
 }
 
 func (c *Conductor) endSession() {
 	c.queue, c.current, c.haveLast = nil, Track{}, false
-	c.setPlaying("")
-	c.setState(StateIdle)
+	c.mu.Lock()
+	c.playing, c.state = "", StateIdle
+	c.mu.Unlock()
 }
 
 // watch follows the playing song and moves on when it ends.
@@ -413,12 +464,10 @@ func (c *Conductor) speak(ctx context.Context, sp Speech) Outcome {
 	}
 	if prev == StatePlaying && c.queue != nil {
 		// REPLACE_ALL took the song away; put the same song back.
-		if err := c.dev.Push(ctx, c.current.URL); err == nil {
-			c.haveLast, c.pushedAt = false, time.Now()
-			c.setState(StatePlaying)
-			return out
+		if err := c.replay(ctx); err != nil {
+			c.pausedAt = time.Now()
+			c.setState(StateUserPaused)
 		}
-		c.advance(ctx)
 		return out
 	}
 	if prev == StateUserPaused {

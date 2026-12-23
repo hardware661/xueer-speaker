@@ -27,12 +27,18 @@ type Dispatcher struct {
 }
 
 // onPC hands a voice control to the PC.
-func (d *Dispatcher) onPC(ctx context.Context, action string) bool {
+func (d *Dispatcher) onPC(ctx context.Context, action, success string) string {
 	if d.PC == nil {
-		return false
+		return ""
 	}
-	handled, _ := d.PC(ctx, action, true)
-	return handled
+	handled, err := d.PC(ctx, action, true)
+	if err != nil {
+		return "电脑遥控未送达"
+	}
+	if !handled {
+		return ""
+	}
+	return success
 }
 
 // Handle acts on one sentence and returns what was done, for the panel's
@@ -49,8 +55,8 @@ func (d *Dispatcher) Handle(ctx context.Context, query string) string {
 	case listener.IntentPlayList:
 		return d.play(ctx, "playlist:"+h.Arg, "放歌单「"+h.Arg+"」")
 	case listener.IntentNext:
-		if d.onPC(ctx, "next") {
-			return "电脑上下一首"
+		if result := d.onPC(ctx, "next", "电脑上下一首"); result != "" {
+			return result
 		}
 		if !ours() {
 			return ""
@@ -58,8 +64,8 @@ func (d *Dispatcher) Handle(ctx context.Context, query string) string {
 		d.Send(conductor.Command{Kind: conductor.CmdNext, FromVoice: true})
 		return "下一首"
 	case listener.IntentHeardStop:
-		if d.onPC(ctx, "stop") {
-			return "电脑上停了"
+		if result := d.onPC(ctx, "stop", "电脑上停了"); result != "" {
+			return result
 		}
 		if !ours() {
 			return ""
@@ -67,8 +73,8 @@ func (d *Dispatcher) Handle(ctx context.Context, query string) string {
 		d.Send(conductor.Command{Kind: conductor.CmdStop, FromVoice: true})
 		return "停了"
 	case listener.IntentHeardPause:
-		if d.onPC(ctx, "pause") {
-			return "电脑上暂停"
+		if result := d.onPC(ctx, "pause", "电脑上暂停"); result != "" {
+			return result
 		}
 		if d.State() != conductor.StatePlaying {
 			return ""
@@ -76,8 +82,8 @@ func (d *Dispatcher) Handle(ctx context.Context, query string) string {
 		d.Send(conductor.Command{Kind: conductor.CmdHeardPause})
 		return "跟着暂停"
 	case listener.IntentHeardResume:
-		if d.onPC(ctx, "resume") {
-			return "电脑上继续"
+		if result := d.onPC(ctx, "resume", "电脑上继续"); result != "" {
+			return result
 		}
 		if d.State() != conductor.StateUserPaused {
 			return ""

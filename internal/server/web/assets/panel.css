@@ -43,7 +43,7 @@ svg { display: block; }
   background: linear-gradient(color-mix(in srgb, var(--bg) 45%, transparent), transparent); }
 .bar-inner { max-width: 1180px; margin: 0 auto; height: 50px; display: flex; align-items: center; gap: 16px; padding: 0 28px; }
 .name { font-weight: 600; letter-spacing: -.015em; font-size: 15px; }
-.lights { margin-left: auto; display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); }
+.lights { white-space: nowrap; margin-left: auto; display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); }
 .light { display: inline-flex; align-items: center; gap: 6px; transition: color .3s; }
 .light i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); transition: background .4s, box-shadow .4s; }
 .light.ok { color: var(--fg); } .light.ok i { background: var(--ok); box-shadow: 0 0 0 3px rgba(52,199,89,.16); }
@@ -81,7 +81,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 18px 28px 48px; }
 .disc.spin { animation: spin 5.5s linear infinite; }
 .disc.idle { opacity: .55; transform: scale(.94); }
 @keyframes spin { to { transform: rotate(1turn); } }
-.now-text { min-width: 0; }
+.now-text { min-width: 0; overflow-wrap: anywhere; }
 .now-title { font-size: 22px; font-weight: 600; letter-spacing: -.022em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-sub { color: var(--muted); font-size: 13px; margin-top: 3px; min-height: 19px; }
 .now-title, .now-sub { transition: opacity .25s; }
@@ -99,7 +99,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 18px 28px 48px; }
 .picker.open .pick-btn svg { transform: rotate(180deg); }
 /* The glass card is its own stacking layer (backdrop-filter), so the menu
    can only rise above the sections after it if the card itself does. */
-.now { position: relative; }
+.now { position: relative; grid-template-columns: minmax(0,1fr); }
 .now:has(.picker.open) { z-index: 30; }
 .picker.compact { flex: none; margin-left: auto; max-width: 62%; }
 .picker.compact .pick-btn { height: 32px; background: transparent; color: var(--muted); padding: 0 4px 0 8px; justify-content: flex-end; }
@@ -297,7 +297,12 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.08); }
     background: var(--glass); box-shadow: 0 18px 40px -16px rgba(0,0,0,.4); backdrop-filter: blur(30px) saturate(190%); -webkit-backdrop-filter: blur(30px) saturate(190%); padding: 10px 10px 10px; }
   .sheet { margin: auto auto 0; width: 100%; max-width: none; border-radius: 26px 26px 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
-@media (max-width: 380px) { .light:not(.bad):not(.warn) { font-size: 0; gap: 0; } }
+@media (max-width: 680px) {
+  .bar-inner { flex-wrap: wrap; height: auto; padding: 8px 14px 10px; gap: 8px 12px; }
+  .name { margin-right: auto; }
+  .lights { order: 1; flex-basis: 100%; justify-content: space-between; gap: 4px; font-size: 11.5px; }
+  .light { gap: 4px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .15s !important; }

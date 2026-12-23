@@ -164,6 +164,9 @@ func TestCommandPostsToRemoteAndMapsNoPlayer(t *testing.T) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		got = string(b)
+		if r.URL.Query().Get("target") != "desktop" {
+			t.Error("a phone could answer this command")
+		}
 		if !open {
 			http.Error(w, `{"error":"no player open"}`, 409)
 			return
@@ -190,6 +193,9 @@ func TestNowPlaying(t *testing.T) {
 		if r.URL.Path != "/api/remote/state" || r.Header.Get("Authorization") != "Bearer k" {
 			http.Error(w, "no", 403)
 			return
+		}
+		if r.URL.Query().Get("target") != "desktop" {
+			t.Error("a phone could be shown as the PC")
 		}
 		w.Write([]byte(`{"open":true,"title":"晴天","artist":"周杰伦","playing":true}`))
 	}))

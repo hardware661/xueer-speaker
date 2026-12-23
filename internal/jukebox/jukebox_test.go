@@ -3,14 +3,19 @@ package jukebox
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/hardware661/xueer-speaker/internal/audio"
 	"github.com/hardware661/xueer-speaker/internal/conductor"
 	"github.com/hardware661/xueer-speaker/internal/music"
 	"github.com/hardware661/xueer-speaker/internal/server"
+	"github.com/hardware661/xueer-speaker/internal/xiaomi"
 )
 
 type fakeLib struct {
@@ -323,5 +328,115 @@ func TestVoiceControlsAreHusicsOnlyWhileItsMusicPlays(t *testing.T) {
 	}
 	if strings.Join(pc.sent, ",") != "pause:,resume:" {
 		t.Fatalf("pc %v", pc.sent)
+	}
+}
+
+func TestFallbackKeepsSpeakerControlsEvenWhenHusicReturns(t *testing.T) {
+	ctx := context.Background()
+	for _, returned := range []bool{false, true} {
+		lib := &fakeLib{liked: music.NewQueue([]music.Song{{Title: "A"}, {Title: "B"}})}
+		var cmds []conductor.Command
+		pc := &fakePC{connected: true}
+		j := New(lib, &fakeHost{}, record(&cmds))
+		j.PC = pc
+		j.Idle = func() bool { return len(cmds) == 0 }
+		if err := j.Play(ctx, "liked"); err != nil {
+			t.Fatal(err)
+		}
+		pc.open, pc.playing = returned, returned
+		for _, step := range []struct {
+			action string
+			kind   conductor.CmdKind
+		}{{"pause", conductor.CmdPause}, {"resume", conductor.CmdResume}, {"next", conductor.CmdNext}, {"stop", conductor.CmdStop}} {
+			before := len(cmds)
+			err := j.Do(ctx, step.action)
+			if err != nil || len(cmds) != before+1 || cmds[before].Kind != step.kind || len(pc.sent) != 0 {
+				t.Fatalf("Husic returned=%v: %s: %v, speaker=%+v, PC=%v", returned, step.action, err, cmds[before:], pc.sent)
+			}
+		}
+	}
+}
+
+func TestDisconnectedPCStopDoesNotReportSuccess(t *testing.T) {
+	var cmds []conductor.Command
+	pc := &fakePC{connected: true, open: true}
+	j := New(&fakeLib{}, &fakeHost{}, record(&cmds))
+	j.Idle = func() bool { return true }
+	j.PC = pc
+	if err := j.Play(context.Background(), "liked"); err != nil {
+		t.Fatal(err)
+	}
+	pc.open = false
+	if err := j.Do(context.Background(), "stop"); !errors.Is(err, ErrHusicClosed) || len(cmds) != 0 {
+		t.Fatalf("stop: %v, speaker: %+v", err, cmds)
+	}
+}
+
+// The wire can come back while a local queue is paused. Exercise the actual
+// conductor and expiring audio links, not just the chosen command names.
+type songDevice struct {
+	conductor.Device
+	host  *audio.Host
+	links []string
+}
+
+func (d *songDevice) Push(_ context.Context, link string) error {
+	d.links = append(d.links, link)
+	res := httptest.NewRecorder()
+	d.host.ServeHTTP(res, httptest.NewRequest("GET", link, nil))
+	if res.Code != http.StatusFound {
+		return fmt.Errorf("fetch failed: %d", res.Code)
+	}
+	return nil
+}
+func (d *songDevice) Control(context.Context, xiaomi.Op) error { return nil }
+
+func TestLongSpeakerPauseKeepsSongAndQueueAfterReconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Now()
+	host := audio.New(func() string { return "https://speaker" }, func() time.Time { return now })
+	dev := &songDevice{host: host}
+	c := conductor.New(dev, conductor.Options{Poll: time.Hour})
+	go c.Run(ctx)
+	resolve := func() (string, error) { return "https://example.org/audio.mp3", nil }
+	lib := &fakeLib{liked: music.NewQueue([]music.Song{
+		{Title: "A", Resolve: resolve, Duration: time.Minute},
+		{Title: "B", Resolve: resolve, Duration: time.Minute},
+	})}
+	j := New(lib, host, c.Command)
+	j.Idle = func() bool { return !c.HasMusic() }
+	pc := &fakePC{connected: true}
+	j.PC = pc
+	if err := j.Play(ctx, "liked"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(action string, want conductor.State, title string) {
+		t.Helper()
+		if err := j.Do(ctx, action); err != nil {
+			t.Fatal(action, err)
+		}
+		if state, song, _ := c.Music(); state != want || song != title {
+			t.Fatalf("%s: %s, %s", action, state, song)
+		}
+	}
+	check("pause", conductor.StateUserPaused, "A")
+	now = now.Add(15 * time.Minute)
+	pc.open, pc.playing = true, true
+	if handled, err := j.Control(ctx, "resume", true); handled || err != nil {
+		t.Fatalf("voice resume stolen: %v, %v", handled, err)
+	}
+	check("resume", conductor.StatePlaying, "A")
+	if len(dev.links) != 2 || dev.links[0] == dev.links[1] {
+		t.Fatalf("expired link reused: %v", dev.links)
+	}
+	check("pause", conductor.StateUserPaused, "A")
+	check("next", conductor.StatePlaying, "B")
+	check("stop", conductor.StateIdle, "")
+	if len(pc.sent) != 0 {
+		t.Fatalf("PC received %v", pc.sent)
+	}
+	if err := j.Play(ctx, "liked"); err != nil || strings.Join(pc.sent, ",") != "play:liked" {
+		t.Fatalf("new request: %v, %v", err, pc.sent)
 	}
 }

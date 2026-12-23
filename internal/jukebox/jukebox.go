@@ -58,7 +58,7 @@ type Jukebox struct {
 	host Host
 	send func(conductor.Command)
 	PC   PC          // nil = the speaker always plays
-	Idle func() bool // our own speaker session is idle (conductor); nil = assume busy
+	Idle func() bool // true when no speaker music is queued, playing or paused
 
 	mu       sync.Mutex
 	where    Where
@@ -78,7 +78,7 @@ func (j *Jukebox) Where() Where {
 
 func (j *Jukebox) setWhere(w Where) {
 	j.mu.Lock()
-	j.where = w
+	j.where, j.playedAt, j.pausedAt = w, time.Time{}, time.Time{}
 	j.mu.Unlock()
 }
 
@@ -123,20 +123,32 @@ func (j *Jukebox) silence(fromVoice bool) {
 // "continue" soon after we paused it: otherwise "关闭" / "暂停"
 // is meant for Xiao Ai herself (her alarm, her news) and is left alone.
 func (j *Jukebox) Control(ctx context.Context, action string, fromVoice bool) (handled bool, err error) {
-	if !j.pcOn(ctx) {
+	// A fallback queue remains the owner through pauses, speech and PC
+	// reconnects. Use the conductor, not the last destination: a queue
+	// can also finish without a stop command.
+	speaker := j.Where() == WhereSpeaker
+	if j.Idle != nil {
+		speaker = !j.Idle()
+	}
+	if speaker || j.PC == nil {
+		return false, nil
+	}
+	if j.Where() != WherePC && !j.pcOn(ctx) && !j.PC.Playing(ctx) {
 		return false, nil
 	}
 	if fromVoice && !j.husicsTurn(ctx, action) {
 		return false, nil
 	}
-	j.silence(fromVoice)
+	if fromVoice {
+		j.silence(true)
+	}
 	err = j.PC.Command(ctx, action, "")
 	j.mu.Lock()
 	switch {
-	case action == "stop":
-		j.where, j.pausedAt = WhereNone, time.Time{}
+	case errors.Is(err, ErrHusicClosed) || err == nil && action == "stop":
+		j.where, j.pausedAt, j.playedAt = WhereNone, time.Time{}, time.Time{}
 	case err == nil && action == "pause":
-		j.where, j.pausedAt = WherePC, time.Now()
+		j.where, j.pausedAt, j.playedAt = WherePC, time.Now(), time.Time{}
 	case err == nil:
 		j.where, j.pausedAt = WherePC, time.Time{}
 	}
@@ -159,9 +171,6 @@ func (j *Jukebox) husicsTurn(ctx context.Context, action string) bool {
 // Do is the panel's next / pause / resume / stop, wherever the music is.
 func (j *Jukebox) Do(ctx context.Context, action string) error {
 	if handled, err := j.Control(ctx, action, false); handled {
-		if action == "stop" && errors.Is(err, ErrHusicClosed) {
-			return nil // nothing to stop
-		}
 		return err
 	}
 	kind, ok := map[string]conductor.CmdKind{"next": conductor.CmdNext, "stop": conductor.CmdStop,
@@ -169,8 +178,17 @@ func (j *Jukebox) Do(ctx context.Context, action string) error {
 	if !ok {
 		return fmt.Errorf("不认识的操作 %q", action)
 	}
-	j.send(conductor.Command{Kind: kind})
-	return nil
+	done := make(chan error, 1)
+	j.send(conductor.Command{Kind: kind, Done: done})
+	select {
+	case err := <-done:
+		if action == "stop" && err == nil {
+			j.setWhere(WhereNone)
+		}
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // New returns a jukebox sending play commands with send (Conductor.Command).
@@ -299,7 +317,8 @@ func (t *tracks) next(ctx context.Context) (conductor.Track, bool) {
 	if s.Artist != "" {
 		title += " · " + s.Artist
 	}
-	return conductor.Track{URL: t.host.Song(s.Resolve, s.Duration), Title: title, Duration: s.Duration}, true
+	link := func() string { return t.host.Song(s.Resolve, s.Duration) }
+	return conductor.Track{URL: link(), Relink: link, Title: title, Duration: s.Duration}, true
 }
 
 // reuseOnce hands the link just looked up to the speaker's first fetch

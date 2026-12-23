@@ -129,3 +129,13 @@ func TestHusicClosedIsSaid(t *testing.T) {
 }
 
 var jukeboxClosed = jukebox.ErrHusicClosed
+
+func TestRejectedPCControlIsNotLoggedAsSuccess(t *testing.T) {
+	d := (&rig{state: conductor.StateIdle}).d()
+	d.PC = func(context.Context, string, bool) (bool, error) { return true, jukebox.ErrHusicClosed }
+	for _, q := range []string{"暂停", "继续播放", "下一首", "停止"} {
+		if got := d.Handle(context.Background(), q); !strings.Contains(got, "未送达") {
+			t.Errorf("%s reported %q", q, got)
+		}
+	}
+}

@@ -71,7 +71,7 @@ var (
 	ErrNoHusic = errors.New("husic not connected")
 	// ErrHusicClosed: the owner's PC is on the speaker but no Husic is open
 	// on it, so nothing can play the music there.
-	ErrHusicClosed = errors.New("电脑上的 Husic 没开着")
+	ErrHusicClosed = errors.New("电脑上的 Husic 遥控未连接")
 	ErrNoPlaylist  = errors.New("no such playlist")
 )
 
@@ -88,14 +88,15 @@ type Status struct {
 	PC      bool   `json:"pc"`                // the owner's PC is on and takes every line
 	// Dictating: the owner is speaking into xueer-ear on the PC; lines wait
 	// until the round ends.
-	Dictating bool           `json:"dictating,omitempty"`
-	Husic     bool           `json:"husic"`            // a Husic is open (the PC's exe or a browser tab)
-	HusicOn   bool           `json:"husic_wired"`      // Husic is configured at all
-	Voice     string         `json:"voice"`            // the voice choice id (voice.Option.ID), e.g. fish 温柔 / edge / native
-	Voices    []voice.Option `json:"voices,omitempty"` // the choices the panel offers
-	Error     string         `json:"error,omitempty"`  // why the speaker could not be read
-	DND       bool           `json:"dnd"`              // do-not-disturb: lines are kept, not spoken
-	DNDTill   string         `json:"dnd_until,omitempty"`
+	Dictating  bool           `json:"dictating,omitempty"`
+	Husic      bool           `json:"husic"`                 // the desktop remote is connected
+	HusicError bool           `json:"husic_error,omitempty"` // could not read the Husic server
+	HusicOn    bool           `json:"husic_wired"`           // Husic is configured at all
+	Voice      string         `json:"voice"`                 // the voice choice id (voice.Option.ID), e.g. fish 温柔 / edge / native
+	Voices     []voice.Option `json:"voices,omitempty"`      // the choices the panel offers
+	Error      string         `json:"error,omitempty"`       // why the speaker could not be read
+	DND        bool           `json:"dnd"`                   // do-not-disturb: lines are kept, not spoken
+	DNDTill    string         `json:"dnd_until,omitempty"`
 }
 
 // Config is the server's secrets and parts.
@@ -627,7 +628,7 @@ func (s *Server) doPlay(w http.ResponseWriter, ctx context.Context, what string)
 	case err == nil:
 		writeJSON(w, http.StatusAccepted, map[string]string{"playing": what})
 	case errors.Is(err, ErrHusicClosed):
-		writeErr(w, http.StatusConflict, "husic_closed", "电脑连着音箱，但电脑上的 Husic 没开着：开一下再放")
+		writeErr(w, http.StatusConflict, "husic_closed", "电脑连着音箱，但电脑上的 Husic 遥控未连接：开一下再放")
 	case errors.Is(err, ErrNoHusic):
 		writeErr(w, http.StatusServiceUnavailable, "no_husic", err.Error())
 	case errors.Is(err, ErrNoPlaylist):
@@ -646,9 +647,7 @@ func (s *Server) Play(ctx context.Context, what string) error {
 	return p.Play(ctx, what)
 }
 
-// apiMusic is the panel's next / pause / resume / stop for the music (owner
-// while the PC is on they go to its Husic and never touch the
-// speaker, whose pause would reach the PC over Bluetooth).
+// apiMusic controls the current music on the panel and the PC tray.
 func (s *Server) apiMusic(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	if action != "next" && action != "pause" && action != "resume" && action != "stop" {
@@ -668,7 +667,7 @@ func (s *Server) apiMusic(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, ErrHusicClosed):
-		writeErr(w, http.StatusConflict, "husic_closed", "电脑上的 Husic 没开着")
+		writeErr(w, http.StatusConflict, "husic_closed", "电脑上的 Husic 遥控未连接")
 	default:
 		writeErr(w, http.StatusBadGateway, "music", err.Error())
 	}

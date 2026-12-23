@@ -16,8 +16,8 @@
     <div class="lights" aria-label="状态">
       <span class="light" id="l-speaker"><i></i>音箱</span>
       <span class="light" id="l-mi"><i></i>小米</span>
-      <span class="light" id="l-pc"><i></i>电脑</span>
-      <span class="light" id="l-husic" title="Husic 开没开（放歌靠它）" hidden><i></i>Husic</span>
+      <span class="light" id="l-pc"><i></i><span>电脑</span></span>
+      <span class="light" id="l-husic" title="电脑上的 Husic 遥控连接" hidden><i></i><span>Husic</span></span>
     </div>
     <button class="dnd-pill" id="dnd-btn" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 12.2A6.5 6.5 0 0 1 7.8 4.5a6.5 6.5 0 1 0 7.7 7.7Z" /></svg><span id="dnd-text">勿扰</span></button>
     <button class="text-btn bar-btn" id="open-setup" type="button">设置</button>
@@ -37,13 +37,13 @@
 </section>
 
 <main id="app" hidden>
-  <div class="banner" id="banner" hidden></div>
+  <div class="banner" id="banner" role="status" hidden></div>
   <div class="layout">
     <div class="left">
       <section class="now" aria-label="正在">
         <div class="now-top">
           <div class="disc" id="disc" aria-hidden="true"><span></span></div>
-          <div class="now-text">
+          <div class="now-text" aria-live="polite" aria-atomic="true">
             <div class="now-title" id="now-title">–</div>
             <div class="now-sub" id="now-sub"></div>
           </div>
@@ -52,9 +52,9 @@
           <div class="picker" data-for="what">
             <select id="what" aria-label="放什么" hidden><option value="liked">我喜欢的歌</option></select>
           </div>
-          <button class="round" id="stop" type="button" aria-label="停"><svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="2.4" /></svg></button>
+          <button class="round" id="stop" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="2.4" /></svg></button>
           <button class="round main" id="play" type="button" aria-label="放"><svg class="i-play" viewBox="0 0 20 20"><path d="M6.4 4.6v10.8a1 1 0 0 0 1.52.85l8.6-5.4a1 1 0 0 0 0-1.7l-8.6-5.4a1 1 0 0 0-1.52.85Z" /></svg><svg class="i-pause" viewBox="0 0 20 20"><rect x="5.2" y="4.2" width="3.4" height="11.6" rx="1" /><rect x="11.4" y="4.2" width="3.4" height="11.6" rx="1" /></svg></button>
-          <button class="round" id="next" type="button" aria-label="下一首"><svg viewBox="0 0 20 20"><path d="M2.5 5.6v8.8a.8.8 0 0 0 1.2.7L10 10.7a.8.8 0 0 0 0-1.4L3.7 4.9a.8.8 0 0 0-1.2.7Z" /><path d="M9.8 5.6v8.8a.8.8 0 0 0 1.2.7l6.3-4.4a.8.8 0 0 0 0-1.4L11 4.9a.8.8 0 0 0-1.2.7Z" /></svg></button>
+          <button class="round" id="next" type="button" aria-label="下一首" title="下一首"><svg viewBox="0 0 20 20"><path d="M2.5 5.6v8.8a.8.8 0 0 0 1.2.7L10 10.7a.8.8 0 0 0 0-1.4L3.7 4.9a.8.8 0 0 0-1.2.7Z" /><path d="M9.8 5.6v8.8a.8.8 0 0 0 1.2.7l6.3-4.4a.8.8 0 0 0 0-1.4L11 4.9a.8.8 0 0 0-1.2.7Z" /></svg></button>
         </div>
         <label class="volume">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3Z" /></svg>

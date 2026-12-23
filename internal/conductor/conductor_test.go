@@ -173,6 +173,9 @@ func TestNativeResumeContinuesSession(t *testing.T) {
 	waitFor(t, "user-paused", func() bool { return c.State() == StateUserPaused })
 	c.Command(Command{Kind: CmdHeardResume})
 	waitFor(t, "playing", func() bool { return c.State() == StatePlaying })
+	if strings.Count(d.history(), "push song1") != 2 {
+		t.Fatalf("silent native resume: %s", d.history())
+	}
 }
 
 func TestStopEndsSessionForGood(t *testing.T) {
@@ -277,7 +280,7 @@ func TestBluetoothTakingTheSpeakerEndsTheSession(t *testing.T) {
 
 func TestDoneIsClosedAfterTheInterrupt(t *testing.T) {
 	c, d := start(t, nil)
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	c.Command(Command{Kind: CmdStop, FromVoice: true, Done: done})
 	select {
 	case <-done:
@@ -291,7 +294,7 @@ func TestDoneIsClosedAfterTheInterrupt(t *testing.T) {
 
 func TestHushedIsClosedAfterTheFirstRound(t *testing.T) {
 	c, d := start(t, nil)
-	hushed, done := make(chan struct{}), make(chan struct{})
+	hushed, done := make(chan struct{}), make(chan error, 1)
 	c.Command(Command{Kind: CmdStop, FromVoice: true, Hushed: hushed, Done: done})
 	<-hushed
 	if got := d.history(); !strings.HasPrefix(got, "control pause") || strings.Count(got, "pause") != 1 {
@@ -321,5 +324,52 @@ func TestIncompleteAudioProbeFallsBack(t *testing.T) {
 	out := say(t, c, Speech{Text: "好", URL: "speech", Duration: clipLen})
 	if out.Voice != VoiceNative || out.Err != nil {
 		t.Fatalf("expected native fallback after incomplete probe, got %+v", out)
+	}
+}
+
+func TestFailedResumeRetainsPausedSongForRetry(t *testing.T) {
+	c, d := start(t, nil)
+	run := func(cmd Command) error {
+		cmd.Done = make(chan error, 1)
+		c.Command(cmd)
+		return <-cmd.Done
+	}
+	run(Command{Kind: CmdPlay, Queue: &fakeQueue{limit: 2}})
+	run(Command{Kind: CmdPause})
+	d.failPush = true
+	if run(Command{Kind: CmdResume}) == nil {
+		t.Fatal("failed resume reported success")
+	}
+	if c.State() != StateUserPaused || c.Playing() == "" {
+		t.Fatalf("resume lost queue: %s, %s", c.State(), d.history())
+	}
+	d.failPush = false
+	run(Command{Kind: CmdResume})
+	if !strings.HasSuffix(d.history(), "push song1") {
+		t.Fatal(d.history())
+	}
+	run(Command{Kind: CmdNext})
+	if !strings.HasSuffix(d.history(), "push song2") {
+		t.Fatal(d.history())
+	}
+}
+
+func TestSongFetchBeforePushReturnsStillCounts(t *testing.T) {
+	c, d := start(t, []step{{0, true}})
+	c.Command(Command{Kind: CmdPlay, Queue: &fakeQueue{dur: time.Hour}})
+	waitFor(t, "song", func() bool { return c.State() == StatePlaying })
+	time.Sleep(100 * time.Millisecond)
+	if d.history() != "push song1" {
+		t.Fatalf("skipped a playing song: %s", d.history())
+	}
+}
+
+func TestSkipPastEndStopsThePlayingSong(t *testing.T) {
+	c, d := start(t, nil)
+	c.Command(Command{Kind: CmdPlay, Queue: &fakeQueue{limit: 1}})
+	done := make(chan error, 1)
+	c.Command(Command{Kind: CmdNext, Done: done})
+	if err := <-done; err != nil || c.HasMusic() || d.history() != "push song1 | control stop" {
+		t.Fatalf("skip past end: %v, %s", err, d.history())
 	}
 }

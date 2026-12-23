@@ -24,11 +24,11 @@ var (
 	ErrNoPlayer   = errors.New("music: no Husic open on the owner's devices")
 )
 
-// Command asks the owner's open Husic (desktop app or browser) to play
+// Command asks the owner's desktop Husic to play
 // "liked" / "playlist:<name>", or next / pause / resume / stop.
 func (c *Client) Command(ctx context.Context, action, what string) error {
 	body, _ := json.Marshal(map[string]string{"action": action, "what": what})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/remote/command", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/remote/command?target=desktop", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ type NowPlaying struct {
 // while the music plays on the PC).
 func (c *Client) NowPlaying(ctx context.Context) (NowPlaying, error) {
 	var st NowPlaying
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/remote/state", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/remote/state?target=desktop", nil)
 	if err != nil {
 		return st, err
 	}

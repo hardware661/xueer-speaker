@@ -78,7 +78,7 @@ function setNow(title, sub, spinning) {
   $("disc").className = "disc " + (spinning ? "spin" : "idle");
   if (key === lastNow) return;
   const first = !lastNow; lastNow = key;
-  const apply = () => { $("now-title").textContent = title; $("now-sub").textContent = sub; box.classList.remove("swap"); };
+  const apply = () => { if (key !== lastNow) return; $("now-title").textContent = title; $("now-sub").textContent = sub; box.classList.remove("swap"); };
   if (first) return apply();
   box.classList.add("swap"); setTimeout(apply, 220);
 }
@@ -88,32 +88,40 @@ function paintVolume() { const r = $("volume"); r.style.setProperty("--p", ((r.v
 let pcOn = false, husicWired = false, dndOn = false;
 let music = null; // { where, paused } while something plays
 let musicHold = 0; // until then a click's local state beats a status read
-let lastStatus = null;
+let lastStatus = null, statusRequest = 0;
 function drawMusic() {
   const s = lastStatus; if (!s) return;
   const paused = music ? music.paused : false;
-  const place = s.where === "pc" ? "电脑 · Husic" : "音箱上";
-  if (s.playing) setNow(s.playing, [s.artist, place, paused ? "暂停了" : ""].filter(Boolean).join(" · "), !paused);
+  const place = s.where === "pc" ? "电脑 · Husic" : "音箱直放";
+  const state = paused ? (s.where === "pc" ? "已暂停" : "已暂停，继续将从头播放") : "";
+  if (s.playing) setNow(s.playing, [place, state, s.artist].filter(Boolean).join(" · "), !paused);
   else if (s.state === "speaking") setNow("在说话", "", true);
   else if (!s.husic_wired) setNow(s.online ? "音箱在线" : "音箱没回应", s.pc ? "电脑开着 · 从电脑出声" : "电脑没开 · 音箱念", false);
-  else setNow("安静着", s.pc ? "电脑开着 · 放歌交给 Husic" : "", false);
+  else if (s.husic_error) setNow("安静着", "暂时连不上 Husic 曲库", false);
+  else if (!s.husic) setNow("安静着", "Husic 遥控未连接 · 点歌由音箱直放", false);
+  else setNow("安静着", s.pc ? "点歌将在电脑上播放" : "Husic 遥控已连接", false);
   $("play").classList.toggle("playing", !!music && !paused);
   $("play").setAttribute("aria-label", music && !paused ? "暂停" : music ? "继续" : "放");
   // The speaker cannot resume a pushed song where it stopped.
   $("play").title = music && paused && s.where !== "pc" ? "继续（音箱上会从这首的开头放）" : "";
   $("next").disabled = !music;
+  $("stop").disabled = !music;
 }
 async function status() {
+  const request = ++statusRequest;
   let s;
   try { s = await api("/api/status"); }
-  catch (e) { if (e.message !== "login") { light("l-speaker", "warn"); banner("面板连不上服务了，过一会儿会自己重试。", false); } return; }
+  catch (e) { if (request === statusRequest && e.message !== "login") { light("l-speaker", "warn"); banner("面板连不上服务了，过一会儿会自己重试。", false); } return; }
+  if (request !== statusRequest) return;
   light("l-speaker", s.online ? "ok" : "warn");
   light("l-mi", s.login === "ok" ? "ok" : s.login === "renewing" ? "warn" : "bad");
   light("l-pc", s.pc ? "ok" : "");
+  $("l-pc").lastElementChild.textContent = s.pc ? "电脑已连接" : "电脑未连接";
   pcOn = !!s.pc;
   drawVoices(s);
   $("route").textContent = s.dictating ? "主人在说话 · 说完再念" : s.voice === "native" ? "小爱原声 · 音箱念" : s.pc ? "电脑开着 · 从电脑出声" : "电脑没开 · 音箱念";
-  light("l-husic", s.husic ? "ok" : ""); $("l-husic").hidden = !s.husic_wired;
+  $("l-husic").lastElementChild.textContent = s.husic_error ? "Husic 无响应" : s.husic ? "Husic 已连接" : "Husic 未连接";
+  light("l-husic", s.husic_error ? "warn" : s.husic ? "ok" : ""); $("l-husic").hidden = !s.husic_wired;
   dndOn = !!s.dnd;
   $("dnd-btn").setAttribute("aria-pressed", String(dndOn));
   $("dnd-text").textContent = dndOn ? "勿扰到 " + s.dnd_until : "勿扰";
@@ -134,6 +142,7 @@ async function status() {
   if (document.activeElement !== $("volume") && s.volume != null && Date.now() - volTouched > 3000) setVolume(s.volume);
   // A click is shown at once and wins over a status read that may predate
   // it (Husic reports back a moment later).
+  if (music && (s.where !== music.where || s.playing !== lastStatus.playing)) cancelToggle();
   if (Date.now() < musicHold && music && s.playing) s.paused = music.paused;
   music = s.playing ? { where: s.where, paused: !!s.paused } : null;
   lastStatus = s;
@@ -280,24 +289,32 @@ $("volume").addEventListener("input", (e) => {
   clearTimeout(volTimer);
   volTimer = setTimeout(() => api("/api/volume", { volume: +e.target.value }).catch((x) => banner("音量没改成：" + x.message, true)), 120);
 });
-// Music buttons go to whoever plays: the PC's Husic while the PC is on
-// (the server never touches the speaker then), our speaker session otherwise.
-const musicDo = (action) => {
+// Never let a delayed pause turn into a resume after stop or skip.
+let toggleTimer, sentPaused = null;
+function cancelToggle() {
+  clearTimeout(toggleTimer);
+  sentPaused = null;
+  musicHold = 0;
+}
+async function musicDo(action) {
   musicHold = Date.now() + 2500;
-  return api("/api/music/" + action, undefined, "POST")
-    .then(() => { for (const ms of [250, 800, 1600, 2800]) setTimeout(status, ms); })
-    .catch((x) => banner(x.message, true));
-};
-$("stop").addEventListener("click", () => musicDo("stop"));
+  try {
+    await api("/api/music/" + action, undefined, "POST");
+    for (const ms of [100, 800, 2800]) setTimeout(status, ms);
+  } catch (x) {
+    musicHold = 0;
+    await status();
+    banner(x.message, true);
+  }
+}
+$("stop").addEventListener("click", () => { cancelToggle(); musicDo("stop"); });
 $("next").addEventListener("click", () => {
-  // The next song plays, even if this one was paused: show it at once
-  // (the hold below would otherwise keep showing "paused", 11-15).
+  cancelToggle();
   if (music) { music.paused = false; drawMusic(); }
   musicDo("next");
 });
 // Play / pause flips on the spot; quick taps are folded into one command
 // for where they end up, so the PC never gets pause-play-pause in a burst.
-let toggleTimer, sentPaused = null;
 $("play").addEventListener("click", async () => {
   if (music) {
     if (sentPaused === null) sentPaused = music.paused;
@@ -306,7 +323,8 @@ $("play").addEventListener("click", async () => {
     drawMusic();
     clearTimeout(toggleTimer);
     toggleTimer = setTimeout(() => {
-      const want = music && music.paused;
+      if (!music) return;
+      const want = music.paused;
       if (want !== sentPaused) musicDo(want ? "pause" : "resume");
       sentPaused = null;
     }, 220);

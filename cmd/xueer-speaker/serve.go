@@ -174,7 +174,7 @@ func serve(args []string) error {
 		lib := music.NewClient(*f.husic, strings.TrimSpace(string(key)))
 		jb := jukebox.New(lib, host, cond.Command)
 		jb.PC = pcPlayer{dev: dev, lib: lib}
-		jb.Idle = func() bool { return cond.State() == conductor.StateIdle }
+		jb.Idle = func() bool { return !cond.HasMusic() }
 		dev.jb, dev.lib = jb, lib
 		srv.SetPlayer(jb)
 		disp := &command.Dispatcher{
@@ -566,9 +566,7 @@ func (d *device) SetLoop(ctx context.Context, t int) error {
 	return d.traced(ctx, fmt.Sprintf("loop-%d", t), func(sp *xiaomi.Speaker) error { return sp.SetLoop(ctx, t) })
 }
 
-// Stop ends the music wherever it plays: the PC's Husic while the PC is on
-// (without touching the speaker unless our own session runs), our speaker
-// session otherwise.
+// Stop follows the active music session, independently of speech routing.
 func (d *device) Stop(ctx context.Context) error {
 	if d.jb != nil {
 		return d.jb.Do(ctx, "stop")
@@ -657,12 +655,13 @@ func (d *device) Snapshot(ctx context.Context) server.Status {
 // fill adds who plays the music — our own player or the PC's Husic — and,
 // while the PC is on, its volume (the panel's slider is the PC's then).
 func (d *device) fill(ctx context.Context, s *server.Status) {
-	s.State, s.Playing = string(d.cond.State()), d.cond.Playing()
+	state, title, paused := d.cond.Music()
+	s.State, s.Playing, s.Paused = string(state), title, paused
 	s.PC = d.pc != nil && d.pc.Online()
 	s.Dictating = d.pc != nil && d.pc.Dictating()
 	s.Where = ""
 	if s.Playing != "" {
-		s.Where, s.Paused = "speaker", s.State == string(conductor.StateUserPaused)
+		s.Where = "speaker"
 	}
 	if s.PC {
 		if st, ok := d.pc.State(); ok {
@@ -674,7 +673,8 @@ func (d *device) fill(ctx context.Context, s *server.Status) {
 		np, err := d.lib.NowPlaying(hctx)
 		cancel()
 		s.Husic = err == nil && np.Open
-		if s.PC && s.Where == "" && s.Husic && np.Title != "" {
+		s.HusicError = err != nil
+		if s.Where == "" && s.Husic && np.Title != "" && (s.PC || np.Playing || d.jb != nil && d.jb.Where() == jukebox.WherePC) {
 			s.Where, s.Playing, s.Artist, s.Paused = "pc", np.Title, np.Artist, !np.Playing
 		}
 	}
