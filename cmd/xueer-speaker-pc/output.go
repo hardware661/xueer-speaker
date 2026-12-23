@@ -23,8 +23,9 @@ import (
 // oto allows only one context per process. Upsample both Xiaoxiao (24 kHz)
 // and Fish (32 kHz) to a common device rate without changing pitch.
 type output struct {
-	mu     sync.Mutex
-	device *oto.Context
+	mu       sync.Mutex
+	device   *oto.Context
+	duckPath string
 }
 
 const outputRate = 48000
@@ -58,12 +59,20 @@ func (o *output) Play(ctx context.Context, clip []byte) error {
 	silence := make([]byte, outputRate*leadIn/time.Second*4)
 	p := c.NewPlayer(io.MultiReader(bytes.NewReader(silence), devicePCM(d, d.SampleRate())))
 	defer p.Close()
+	// Start only once the clip and output are ready. The lead-in covers
+	// the mixer setup. Pause/cancel uses the same restore path as success.
 	p.Play()
+	mix := startDuck(ctx, o.duckPath, backgroundAudio)
+	defer mix.close()
+	refresh := time.NewTicker(500 * time.Millisecond)
+	defer refresh.Stop()
 	for p.IsPlaying() {
 		select {
 		case <-ctx.Done():
 			p.Pause()
 			return ctx.Err()
+		case <-refresh.C:
+			mix.refresh()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

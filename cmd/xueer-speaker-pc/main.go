@@ -68,7 +68,8 @@ func main() {
 	logger.Printf("xueer-speaker-pc %s starting", version)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	out := &output{}
+	out := &output{duckPath: filepath.Join(dir, "duck.json")}
+	recoverDuck(out.duckPath)
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = systemProxy
 	a := &pcagent.Agent{Base: base, Key: strings.TrimSpace(string(key)), Play: out.Play, GetVolume: getVolume, SetVolume: setVolume, Log: logger, Client: &http.Client{Transport: tr},
