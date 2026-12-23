@@ -337,7 +337,7 @@ func (s *Server) Public() http.Handler {
 // browser or cache never pairs a new page with an old script.
 func stampAssets(static fs.FS) []byte {
 	page, _ := fs.ReadFile(static, "index.html")
-	for _, name := range []string{"panel.css", "panel.js"} {
+	for _, name := range []string{"panel.css", "panel.js", "favicon.png", "apple-touch-icon.png"} {
 		b, _ := fs.ReadFile(static, "assets/"+name)
 		sum := sha256.Sum256(b)
 		page = bytes.ReplaceAll(page, []byte("/assets/"+name+`"`), []byte("/assets/"+name+"?v="+hex.EncodeToString(sum[:4])+`"`))
