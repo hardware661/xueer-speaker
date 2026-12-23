@@ -5,15 +5,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/oto/v3"
 	"github.com/moutend/go-wca/pkg/wca"
 )
+
+// Never block the installed speaker or dictation process during tests.
+func init() { duckMutex = fmt.Sprintf(`Local\Xueer.AudioDuck.TestPC.%d`, os.Getpid()) }
 
 func TestDuckFilter(t *testing.T) {
 	own := uint32(os.Getpid())
@@ -95,4 +100,36 @@ func TestDuckingSilentSession(t *testing.T) {
 	d = play(ctx)
 	d.close()
 	check(.4)
+
+	// Drive two clips through one worker. Even a manual change in the gap
+	// must not be ducked again by the second clip.
+	var talking atomic.Bool
+	mix := newSpeechMix(path, own, talking.Load, 550*time.Millisecond)
+	defer mix.shutdown()
+	mix.begin(context.Background())
+	check(.08)
+	mix.gap()
+	time.Sleep(210 * time.Millisecond)
+	check(.08)
+	access(.6)
+	mix.begin(context.Background())
+	check(.6)
+	mix.gap()
+	mix.idle()
+	check(.6)
+	mix.begin(context.Background())
+	mix.gap()
+	check(.12)
+	talking.Store(true)
+	time.Sleep(350 * time.Millisecond)
+	check(.6)
+	talking.Store(false)
+	mix.begin(context.Background())
+	mix.gap()
+	time.Sleep(700 * time.Millisecond)
+	check(.6) // lost end marker
+	mix.begin(context.Background())
+	mix.gap()
+	mix.idle()
+	check(.6)
 }

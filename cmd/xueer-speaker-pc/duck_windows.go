@@ -19,7 +19,8 @@ import (
 
 // One volume owner at a time. An Ear interruption cancels playback, which
 // restores the mix and gives the waiting dictation thread its turn.
-const duckMutex = `Local\Xueer.AudioDuck`
+var duckMutex = `Local\Xueer.AudioDuck`
+
 const duckRatio = 0.2
 
 type audioSession struct {

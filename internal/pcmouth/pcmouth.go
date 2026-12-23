@@ -288,6 +288,14 @@ func (h *Hub) listen(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case j := <-c.jobs:
+			if j.Kind == "speech-idle" {
+				// Comments need no acknowledgement and older engines skip them.
+				if _, err := fmt.Fprint(w, ": speech-idle\n\n"); err != nil {
+					return
+				}
+				fl.Flush()
+				continue
+			}
 			b, _ := json.Marshal(j)
 			if _, err := fmt.Fprintf(w, "event: say\ndata: %s\n\n", b); err != nil {
 				return
@@ -369,9 +377,44 @@ func (r *router) Speak(sp conductor.Speech) <-chan conductor.Outcome {
 	return out
 }
 
+// Send the boundary on the same stream as the jobs, so it cannot arrive
+// after the next batch has started. A lost signal is covered by the local
+// mix timeout, never block the speech queue indefinitely on it.
+func (h *Hub) speechIdle() {
+	h.mu.Lock()
+	c := h.cur
+	h.mu.Unlock()
+	if c != nil {
+		select {
+		case c.jobs <- Job{Kind: "speech-idle"}:
+		case <-c.gone:
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 func (r *router) run() {
-	for req := range r.q {
-		req.out <- r.say(req.sp)
+	req, ok := <-r.q
+	for ok {
+		out := r.say(req.sp)
+		req.out <- out
+
+		// Only a ready PC clip belongs to the same batch. A native
+		// announcement must not hold the Windows mixer until it finishes.
+		select {
+		case req, ok = <-r.q:
+			if ok && req.sp.URL != "" {
+				continue
+			}
+		default:
+			ok = false
+		}
+		if out.Voice == VoicePC {
+			r.h.speechIdle()
+		}
+		if !ok {
+			req, ok = <-r.q
+		}
 	}
 }
 

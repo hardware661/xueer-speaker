@@ -490,3 +490,83 @@ func TestInterruptedBeforeStateDoesNotLeakToSpeaker(t *testing.T) {
 		t.Fatal("did not resume")
 	}
 }
+
+// Simulate a line queued during playback. An idle signal is a one-way SSE
+// comment; old players ignore it and no acknowledgement is needed.
+func TestSpeechIdleOnlyAfterLastQueuedClip(t *testing.T) {
+	h := New("pc-key")
+	srv := httptest.NewServer(h.Handler())
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/pc/listen", nil)
+	req.Header.Set("Authorization", "Bearer pc-key")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	frames := make(chan string, 10)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if line := sc.Text(); strings.HasPrefix(line, "data: ") || line == ": speech-idle" {
+				frames <- line
+			}
+		}
+	}()
+	read := func() string {
+		t.Helper()
+		select {
+		case s := <-frames:
+			return s
+		case <-time.After(time.Second):
+			t.Fatal("missing speech or end-of-batch signal")
+			return ""
+		}
+	}
+	finish := func(url string) {
+		t.Helper()
+		frame := read()
+		var job Job
+		if json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &job) != nil || job.URL != url {
+			t.Fatalf("wanted %s, got %q", url, frame)
+		}
+		body, _ := json.Marshal(map[string]string{"id": job.ID})
+		done, _ := http.NewRequest("POST", srv.URL+"/pc/done", strings.NewReader(string(body)))
+		done.Header.Set("Authorization", "Bearer pc-key")
+		res, err := http.DefaultClient.Do(done)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	r := h.Route(&fakeSpeaker{})
+	a := r.Speak(conductor.Speech{URL: "first"})
+	b := r.Speak(conductor.Speech{URL: "second"})
+	finish("first")
+	finish("second")
+	if s := read(); s != ": speech-idle" {
+		t.Fatal(s)
+	}
+	if (<-a).Voice != VoicePC || (<-b).Voice != VoicePC {
+		t.Fatal("queue was not played on PC")
+	}
+	c := r.Speak(conductor.Speech{URL: "single"})
+	finish("single")
+	if s := read(); s != ": speech-idle" {
+		t.Fatal(s)
+	}
+	if (<-c).Voice != VoicePC {
+		t.Fatal("single line failed")
+	}
+	r.Speak(conductor.Speech{URL: "before-native"})
+	native := r.Speak(conductor.Speech{Text: "native"})
+	r.Speak(conductor.Speech{URL: "after-native"})
+	finish("before-native")
+	if read() != ": speech-idle" || (<-native).Voice != conductor.VoiceEdge {
+		t.Fatal("native speech must end the PC batch")
+	}
+	finish("after-native")
+	if read() != ": speech-idle" {
+		t.Fatal("last line did not end the batch")
+	}
+}

@@ -68,12 +68,14 @@ func main() {
 	logger.Printf("xueer-speaker-pc %s starting", version)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	out := &output{duckPath: filepath.Join(dir, "duck.json")}
-	recoverDuck(out.duckPath)
+	duckPath := filepath.Join(dir, "duck.json")
+	recoverDuck(duckPath)
+	out := &output{mix: newSpeechMix(duckPath, backgroundAudio, earDictating, 6*time.Second)}
+	defer out.mix.shutdown()
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = systemProxy
 	a := &pcagent.Agent{Base: base, Key: strings.TrimSpace(string(key)), Play: out.Play, GetVolume: getVolume, SetVolume: setVolume, Log: logger, Client: &http.Client{Transport: tr},
-		Dictating: earDictating}
+		Dictating: earDictating, SpeechIdle: out.mix.idle}
 	if len(os.Args) > 1 && os.Args[1] == "-engine" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)

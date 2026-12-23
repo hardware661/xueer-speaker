@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hardware661/xueer-speaker/internal/conductor"
 	"github.com/hardware661/xueer-speaker/internal/pcmouth"
 )
 
@@ -60,8 +61,10 @@ func TestPlaybackErrorIsReported(t *testing.T) {
 	mux.HandleFunc("GET /a/x.mp3", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("mp3!")) })
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	var released atomic.Int32
 	a := &Agent{Base: srv.URL, Key: "pc-key", Retry: 20 * time.Millisecond,
-		Play: func(context.Context, []byte) error { return errors.New("no output device") }}
+		SpeechIdle: func() { released.Add(1) },
+		Play:       func(context.Context, []byte) error { return errors.New("no output device") }}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go a.Run(ctx)
@@ -72,6 +75,9 @@ func TestPlaybackErrorIsReported(t *testing.T) {
 	// A clip that cannot be fetched is reported too.
 	if err := hub.Play(ctx, srv.URL+"/a/missing.mp3", time.Second); err == nil {
 		t.Fatal("want a fetch error")
+	}
+	if released.Load() != 2 {
+		t.Fatalf("release on playback and fetch failure: got %d", released.Load())
 	}
 }
 
@@ -361,4 +367,59 @@ func TestRetryAfterSilentStartupAndResume(t *testing.T) {
 	a.SetPaused(true)
 	a.SetPaused(false)
 	wait(t, online.Load)
+}
+
+type failedSpeech struct{}
+
+func (failedSpeech) Speak(conductor.Speech) <-chan conductor.Outcome {
+	result := make(chan conductor.Outcome, 1)
+	result <- conductor.Outcome{Err: errors.New("unexpected fallback to speaker")}
+	return result
+}
+
+func TestAgentDoesNotReleaseMusicBetweenQueuedLines(t *testing.T) {
+	hub := pcmouth.New("pc-key")
+	mux := http.NewServeMux()
+	mux.Handle("/pc/", hub.Handler())
+	mux.HandleFunc("GET /a/{name}", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(r.PathValue("name"))) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events := make(chan string, 10)
+	firstDone := make(chan struct{})
+	a := &Agent{Base: srv.URL, Key: "pc-key",
+		Play: func(ctx context.Context, b []byte) error {
+			events <- string(b)
+			if string(b) == "first" {
+				select {
+				case <-firstDone:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		},
+		SpeechIdle: func() { events <- "restore" },
+	}
+	go a.Run(ctx)
+	wait(t, hub.Online)
+	r := hub.Route(failedSpeech{})
+	read := func(want string) {
+		t.Helper()
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("got %s; want %s", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for " + want)
+		}
+	}
+	r.Speak(conductor.Speech{URL: srv.URL + "/a/first"})
+	read("first")
+	r.Speak(conductor.Speech{URL: srv.URL + "/a/second"})
+	close(firstDone)
+	read("second")
+	read("restore")
 }

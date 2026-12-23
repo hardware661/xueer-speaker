@@ -27,6 +27,9 @@ type Agent struct {
 	Key    string
 	Client *http.Client // nil = http.DefaultClient
 	Play   func(ctx context.Context, clip []byte) error
+	// SpeechIdle ends the lowered background mix after a batch, or if
+	// fetching/playing its next line failed.
+	SpeechIdle func()
 	// Volume reads / sets the system volume (0–100); nil = not supported.
 	GetVolume func() (int, error)
 	SetVolume func(int) error
@@ -230,6 +233,10 @@ func (a *Agent) listen(ctx context.Context) error {
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		alive.Reset(idle)
+		if sc.Text() == ": speech-idle" && a.SpeechIdle != nil {
+			a.SpeechIdle()
+			continue
+		}
 		data, ok := strings.CutPrefix(sc.Text(), "data: ")
 		if !ok {
 			continue
@@ -259,6 +266,9 @@ func (a *Agent) listen(ctx context.Context) error {
 // it is not started; if a round starts while it plays, it stops.
 func (a *Agent) say(ctx context.Context, j pcmouth.Job) {
 	if a.dictating() {
+		if a.SpeechIdle != nil {
+			a.SpeechIdle()
+		}
 		a.done(j.ID, errDictating)
 		return
 	}
@@ -287,6 +297,9 @@ func (a *Agent) say(ctx context.Context, j pcmouth.Job) {
 		err = errDictating
 	}
 	stop(nil)
+	if err != nil && a.SpeechIdle != nil {
+		a.SpeechIdle()
+	}
 	a.done(j.ID, err)
 }
 
